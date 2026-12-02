@@ -46,6 +46,8 @@ interface OpenDocument {
   text: string;
   /** Whether the server has published diagnostics since the last didOpen or didChange. */
   answered: boolean;
+  /** Opened only to read its outline, and to be closed after. */
+  transient: boolean;
 }
 
 export interface SyncResult {
@@ -132,7 +134,7 @@ export class LspServer {
   private seq = 0;
   /** Whether the server's publishes carry document versions; until one does, assume not. */
   private sendsVersions = false;
-  private readonly syncs = new Map<string, Promise<SyncResult>>();
+  private readonly queues = new Map<string, Promise<unknown>>();
   private readonly progress = new Set<number | string>();
   private statusSeen = false;
   private markReady: () => void = () => {};
@@ -398,22 +400,45 @@ export class LspServer {
    * every request syncs its file first. Syncs of one file run one after the
    * other, so that a slow read cannot send older text after newer.
    */
-  async sync(path: string): Promise<SyncResult> {
-    const previous = this.syncs.get(path) ?? Promise.resolve();
-    const next = previous
-      .catch(() => null)
-      .then(async () => await this.syncNow(path));
-    this.syncs.set(path, next);
+  async sync(
+    path: string,
+    { transient = false }: { transient?: boolean } = {}
+  ): Promise<SyncResult> {
+    return await this.enqueue(
+      path,
+      async () => await this.syncNow(path, transient)
+    );
+  }
+
+  /** Closes `path` if a transient sync opened it and nothing has used it since. */
+  async closeTransient(path: string): Promise<void> {
+    await this.enqueue(path, async () => {
+      const doc = this.documents.get(path);
+      if (doc?.transient === true) {
+        await this.connection.sendNotification("textDocument/didClose", {
+          textDocument: { uri: toUri(path) },
+        });
+        this.documents.delete(path);
+        this.published.delete(path);
+      }
+    });
+  }
+
+  /** Runs the work on `path` after the earlier work on it. */
+  private async enqueue<T>(path: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(path) ?? Promise.resolve();
+    const next = previous.catch(() => null).then(task);
+    this.queues.set(path, next);
     try {
       return await next;
     } finally {
-      if (this.syncs.get(path) === next) {
-        this.syncs.delete(path);
+      if (this.queues.get(path) === next) {
+        this.queues.delete(path);
       }
     }
   }
 
-  private async syncNow(path: string): Promise<SyncResult> {
+  private async syncNow(path: string, transient: boolean): Promise<SyncResult> {
     let text: string | undefined;
     try {
       text = await readFile(path, "utf-8");
@@ -435,11 +460,20 @@ export class LspServer {
     if (!doc) {
       const languageId =
         this.def.extensionToLanguage[extensionOf(path)] ?? "plaintext";
-      this.documents.set(path, { version: 1, text, answered: false });
+      this.documents.set(path, {
+        version: 1,
+        text,
+        answered: false,
+        transient,
+      });
       void this.connection.sendNotification("textDocument/didOpen", {
         textDocument: { uri, languageId, version: 1, text },
       });
       return { exists: true, changed: true, unanswered: false };
+    }
+    if (!transient) {
+      // Someone uses it now: it stays open.
+      doc.transient = false;
     }
     if (doc.text === text) {
       return { exists: true, changed: false, unanswered: !doc.answered };

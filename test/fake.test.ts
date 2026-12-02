@@ -190,3 +190,129 @@ describe("in Bob IDE", () => {
     assert.equal(hook("post-tool-use", input, ide), "");
   });
 });
+
+describe("symbols", () => {
+  const files = {
+    "a.fake":
+      "def Greeter\n  def hello\n    greet\n    def inner\ndef greet\n  x\n",
+    "b.fake": "def caller\n  greet\n",
+    "broken.fake": "FAIL_OUTLINE\ndef hello\ngreet\n",
+  };
+
+  async function open(
+    extra: Record<string, string>,
+    fakeEnv: NodeJS.ProcessEnv = {}
+  ) {
+    const workspace = project({ ...files, ...extra });
+    const bridge = new Bridge(workspace, fakeEnv);
+    bridges.push(bridge);
+    await bridge.initialize();
+    return { bridge, workspace };
+  }
+
+  it("finds an exact name past the first 20 files of near matches", async () => {
+    const near = Object.fromEntries(
+      Array.from({ length: 25 }, (_, index) => [
+        `f${String(index).padStart(2, "0")}.fake`,
+        `def solo_${index}\n`,
+      ])
+    );
+    const { bridge } = await open({ ...near, "z.fake": "def solo\n" });
+    const text = await bridge.text({
+      operation: "findSymbol",
+      filePath: "b.fake",
+      namePath: "solo",
+      workspace: true,
+    });
+    assert.match(text, /solo \(z\.fake/u);
+  });
+
+  it("keeps the other matches when one file's outline fails", async () => {
+    const { bridge } = await open({});
+    const text = await bridge.text({
+      operation: "findSymbol",
+      filePath: "b.fake",
+      namePath: "hello",
+      workspace: true,
+    });
+    assert.match(text, /Greeter\/hello \(a\.fake/u);
+    assert.match(text, /broken\.fake/u);
+  });
+
+  it("does not call references top level when their file has no outline", async () => {
+    const { bridge } = await open({});
+    const text = await bridge.text({
+      operation: "findReferences",
+      filePath: "a.fake",
+      symbol: "greet",
+    });
+    assert.match(text, /^broken\.fake\n {2}\(not grouped\)/mu);
+  });
+
+  it("groups by the innermost symbol, from a flat outline too", async () => {
+    for (const fakeEnv of [{}, { FAKE_LSP_FLAT: "1" }]) {
+      const { bridge } = await open({}, fakeEnv);
+      const text = await bridge.text({
+        operation: "findReferences",
+        filePath: "a.fake",
+        symbol: "greet",
+      });
+      assert.match(
+        text,
+        /^ {2}Function Greeter\/hello \(2-4\)\n {4}3:5: greet$/mu
+      );
+    }
+  });
+
+  it("lists only top-level symbols at depth 0, from a flat outline too", async () => {
+    const { bridge } = await open({}, { FAKE_LSP_FLAT: "1" });
+    const text = await bridge.text({
+      operation: "documentSymbol",
+      filePath: "a.fake",
+      depth: 0,
+    });
+    assert.equal(text, "Function Greeter (1-4)\nFunction greet (5-6)");
+  });
+
+  it("shows children of a nested match by name", async () => {
+    const { bridge } = await open({});
+    const text = await bridge.text({
+      operation: "findSymbol",
+      filePath: "a.fake",
+      namePath: "Greeter/hello",
+      depth: 1,
+    });
+    assert.match(text, /^ {2}Function inner \(4\)$/mu);
+  });
+
+  it("closes the files it opened only to read their outline", async () => {
+    const log = join(mkdtempSync(join(tmpdir(), "bob-lsp-log-")), "fake.log");
+    const { bridge, workspace } = await open({}, { FAKE_LSP_LOG: log });
+    await bridge.text({
+      operation: "findReferences",
+      filePath: "a.fake",
+      symbol: "greet",
+    });
+    const entries = readFileSync(log, "utf-8").split("\n");
+    assert.ok(entries.includes(`didClose ${toUri(join(workspace, "b.fake"))}`));
+    assert.ok(
+      !entries.includes(`didClose ${toUri(join(workspace, "a.fake"))}`)
+    );
+  });
+
+  it("fences a body that holds backticks, without carriage returns", async () => {
+    const { bridge } = await open({
+      "c.fake": "def doc\r\n  ``` not the end\r\ndef next\r\n",
+    });
+    const text = await bridge.text({
+      operation: "findSymbol",
+      filePath: "c.fake",
+      namePath: "doc",
+      includeBody: true,
+    });
+    assert.equal(
+      text,
+      "Function doc (c.fake:1-2)\n````\ndef doc\n  ``` not the end\n````"
+    );
+  });
+});

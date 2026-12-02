@@ -26,10 +26,13 @@ import {
   allSymbols,
   enclosingSymbol,
   fileSymbols,
+  lastLine,
   lineSpan,
   matchesNamePath,
+  nameMatches,
   namePathOf,
   parseNamePath,
+  plainName,
 } from "./symbols.ts";
 import type { NamePath, SymbolNode } from "./symbols.ts";
 import { isNonEmpty } from "./util.ts";
@@ -145,6 +148,9 @@ const MAX_SEARCH_FILES = 20;
 const MAX_BODY_LINES = 200;
 /** findReferences: the most files whose outline is read to group references. */
 const MAX_GROUPED_FILES = 30;
+/** Outlines read for findSymbol and findReferences: how many at once, and how long each may take. */
+const OUTLINE_CONCURRENCY = 6;
+const OUTLINE_TIMEOUT_MS = 5000;
 
 /** A problem with the request itself, reported to the model as a tool error. */
 export class ToolError extends Error {
@@ -227,7 +233,7 @@ class Sources {
     let lines = this.files.get(path);
     if (lines === undefined) {
       lines = readFile(path, "utf-8")
-        .then((text) => text.split("\n"))
+        .then((text) => text.split(/\r?\n/u))
         .catch(() => null);
       this.files.set(path, lines);
     }
@@ -239,16 +245,26 @@ class Sources {
     return text.length > 120 ? `${text.slice(0, 117)}…` : text;
   }
 
-  /** The source of `range`, whole lines, fenced; at most MAX_BODY_LINES of them. */
+  /**
+   * The source of `range`, whole lines, at most MAX_BODY_LINES of them, in
+   * a fence longer than any run of backticks inside.
+   */
   async body(path: string, range: Range): Promise<string[]> {
     const all = (await this.lines(path)) ?? [];
-    const lines = all.slice(range.start.line, range.end.line + 1);
+    const lines = all.slice(range.start.line, lastLine(range) + 1);
     const shown = lines.slice(0, MAX_BODY_LINES);
     const cut =
       lines.length > shown.length
         ? [`… ${lines.length - shown.length} more lines`]
         : [];
-    return ["```", ...shown, ...cut, "```"];
+    const longest = Math.max(
+      0,
+      ...shown.flatMap((line) =>
+        (line.match(/`+/gu) ?? []).map((run) => run.length)
+      )
+    );
+    const fence = "`".repeat(Math.max(3, longest + 1));
+    return [fence, ...shown, ...cut, fence];
   }
 }
 
@@ -363,9 +379,7 @@ function outline(
 function symbolTree(nodes: SymbolNode[], depth: number, level = 0): string[] {
   return nodes.flatMap((node) => {
     const detail = isNonEmpty(node.detail) ? ` ${node.detail}` : "";
-    // A flat answer has its container only as a name: show the path.
-    const name = node.parents.length > level ? namePathOf(node) : node.name;
-    const line = `${"  ".repeat(level)}${symbolKind(node.kind)} ${name}${detail} (${lineSpan(node.range)})`;
+    const line = `${"  ".repeat(level)}${symbolKind(node.kind)} ${node.name}${detail} (${lineSpan(node.range)})`;
     return [
       line,
       ...(depth > 0 ? symbolTree(node.children, depth - 1, level + 1) : []),
@@ -373,22 +387,69 @@ function symbolTree(nodes: SymbolNode[], depth: number, level = 0): string[] {
   });
 }
 
-/** The files a project search looks in: those where the server knows a symbol with the last name of the path. */
-async function searchFiles(
+/** Runs `task` on every item, at most `limit` at a time, keeping the order. */
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = [];
+  const queue = [...items.entries()];
+  const worker = async () => {
+    for (
+      let entry = queue.shift();
+      entry !== undefined;
+      entry = queue.shift()
+    ) {
+      const [index, item] = entry;
+      results[index] = await task(item);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, worker)
+  );
+  return results;
+}
+
+/** A file's outline, or undefined when the server could not give it in time. */
+async function outlineOrNothing(
   server: LspServer,
+  file: string
+): Promise<SymbolNode[] | undefined> {
+  try {
+    return await fileSymbols(server, file, OUTLINE_TIMEOUT_MS);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The files a project search looks in: `first`, then those where the
+ * server knows a symbol whose name matches the last segment of the path.
+ * Servers match loosely (`run` also finds `rerun`), so near matches are
+ * dropped before the cap, or they could crowd out the exact one.
+ */
+export function searchFiles(
+  symbols: SymbolInformation[],
   pattern: NamePath,
+  substring: boolean,
   first: string
-): Promise<string[]> {
-  const query = pattern.segments.at(-1) ?? "";
-  const symbols =
-    (await server.request<SymbolInformation[] | null>("workspace/symbol", {
-      query,
-    })) ?? [];
+): { files: string[]; dropped: number } {
+  const last = pattern.segments.at(-1) ?? "";
   const files = [
-    first,
-    ...symbols.map((symbol) => fromUri(symbol.location.uri)),
+    ...new Set([
+      first,
+      ...symbols
+        .filter((symbol) =>
+          nameMatches(plainName(symbol.name), last, substring)
+        )
+        .map((symbol) => fromUri(symbol.location.uri)),
+    ]),
   ];
-  return [...new Set(files)].slice(0, MAX_SEARCH_FILES);
+  return {
+    files: files.slice(0, MAX_SEARCH_FILES),
+    dropped: Math.max(0, files.length - MAX_SEARCH_FILES),
+  };
 }
 
 async function findSymbol(
@@ -402,24 +463,50 @@ async function findSymbol(
   }
   const pattern = parseNamePath(input.namePath);
   const substring = input.substringMatching === true;
-  const files =
-    input.workspace === true
-      ? await searchFiles(server, pattern, file)
-      : [file];
+  let files = [file];
+  let dropped = 0;
+  if (input.workspace === true) {
+    const symbols =
+      (await server.request<SymbolInformation[] | null>("workspace/symbol", {
+        query: pattern.segments.at(-1) ?? "",
+      })) ?? [];
+    ({ files, dropped } = searchFiles(symbols, pattern, substring, file));
+  }
+  const outlines = await mapLimit(files, OUTLINE_CONCURRENCY, async (path) => ({
+    path,
+    nodes: await outlineOrNothing(server, path),
+  }));
   const found: { file: string; node: SymbolNode }[] = [];
-  for (const candidate of files) {
-    for (const node of allSymbols(await fileSymbols(server, candidate))) {
+  const unread: string[] = [];
+  for (const { path, nodes } of outlines) {
+    if (nodes === undefined) {
+      unread.push(displayPath(formatter.workspace, path));
+      continue;
+    }
+    for (const node of allSymbols(nodes)) {
       if (matchesNamePath(node, pattern, substring)) {
-        found.push({ file: candidate, node });
+        found.push({ file: path, node });
       }
     }
   }
+  const notes = [
+    ...(unread.length > 0
+      ? [`Could not read the outline of ${unread.join(", ")}.`]
+      : []),
+    ...(dropped > 0
+      ? [
+          `Searched ${MAX_SEARCH_FILES} files; ${dropped} more hold a matching name.`,
+        ]
+      : []),
+  ];
   if (found.length === 0) {
     const where =
       input.workspace === true
         ? "in the project"
         : `in ${displayPath(formatter.workspace, file)}`;
-    return `No symbol matches "${input.namePath}" ${where}.`;
+    return [`No symbol matches "${input.namePath}" ${where}.`, ...notes].join(
+      "\n"
+    );
   }
   const sections = await Promise.all(
     found.slice(0, MAX_MATCHES).map(async ({ file: path, node }) => {
@@ -437,13 +524,14 @@ async function findSymbol(
     found.length > MAX_MATCHES
       ? [`… and ${found.length - MAX_MATCHES} more`]
       : [];
-  return [...sections, ...rest].join("\n\n");
+  return [...sections, ...rest, ...notes].join("\n\n");
 }
 
 /**
  * The references grouped by file, then by the symbol that contains each
- * one: the referencing symbols. Files past MAX_GROUPED_FILES are listed
- * without grouping, to bound the outlines read.
+ * one: the referencing symbols. The outlines are read a few at a time,
+ * with a short timeout; references in a file past MAX_GROUPED_FILES, or
+ * whose outline could not be read, are listed as not grouped.
  */
 async function groupedReferences(
   server: LspServer,
@@ -455,25 +543,31 @@ async function groupedReferences(
     const path = fromUri(reference.uri);
     byFile.set(path, [...(byFile.get(path) ?? []), reference]);
   }
+  const paths = [...byFile.keys()];
+  const outlines = await mapLimit(
+    paths.slice(0, MAX_GROUPED_FILES),
+    OUTLINE_CONCURRENCY,
+    async (path) => await outlineOrNothing(server, path)
+  );
   const lines: string[] = [];
-  let index = 0;
-  for (const [path, refs] of byFile) {
+  for (const [index, path] of paths.entries()) {
     lines.push(displayPath(formatter.workspace, path));
-    const nodes =
-      index < MAX_GROUPED_FILES
-        ? await fileSymbols(server, path).catch(() => [])
-        : [];
-    index += 1;
-    const groups = new Map<SymbolNode | undefined, Location[]>();
-    for (const ref of refs) {
-      const owner = enclosingSymbol(nodes, ref.range.start);
+    const nodes = outlines[index];
+    const groups = new Map<SymbolNode | "top" | "ungrouped", Location[]>();
+    for (const ref of byFile.get(path) ?? []) {
+      const owner =
+        nodes === undefined
+          ? "ungrouped"
+          : (enclosingSymbol(nodes, ref.range.start) ?? "top");
       groups.set(owner, [...(groups.get(owner) ?? []), ref]);
     }
     for (const [owner, group] of groups) {
       lines.push(
-        owner === undefined
-          ? "  (top level)"
-          : `  ${symbolKind(owner.kind)} ${namePathOf(owner)} (${lineSpan(owner.range)})`
+        owner === "ungrouped"
+          ? "  (not grouped)"
+          : owner === "top"
+            ? "  (top level)"
+            : `  ${symbolKind(owner.kind)} ${namePathOf(owner)} (${lineSpan(owner.range)})`
       );
       for (const ref of group) {
         const source = await formatter.sources.line(path, ref.range.start.line);

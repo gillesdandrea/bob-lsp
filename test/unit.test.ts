@@ -22,7 +22,9 @@ import { findRoot, realPath } from "../src/paths.ts";
 import {
   enclosingSymbol,
   matchesNamePath,
+  namePathOf,
   parseNamePath,
+  toNodes,
 } from "../src/symbols.ts";
 import type { SymbolNode } from "../src/symbols.ts";
 import { resolvePosition } from "../src/tool.ts";
@@ -309,5 +311,41 @@ describe("name paths", () => {
       "Outer"
     );
     assert.equal(enclosingSymbol(tree, { line: 12, character: 0 }), undefined);
+  });
+});
+
+describe("symbol nodes", () => {
+  const at = (line: number) => ({ line, character: 0 });
+
+  it("makes a Go receiver type the parent of its method", () => {
+    const [method] = toNodes([
+      {
+        name: "(*Greeter).Hello",
+        kind: 6,
+        range: { start: at(6), end: at(9) },
+        selectionRange: { start: at(6), end: at(6) },
+      },
+    ]);
+    assert.ok(method);
+    assert.ok(matchesNamePath(method, parseNamePath("Greeter/Hello"), false));
+    assert.equal(namePathOf(method), "Greeter/Hello");
+  });
+
+  it("treats a range's end as outside it", () => {
+    const nodes = toNodes([
+      {
+        name: "a",
+        kind: 12,
+        range: { start: at(0), end: at(5) },
+        selectionRange: { start: at(0), end: at(0) },
+      },
+      {
+        name: "b",
+        kind: 12,
+        range: { start: at(5), end: at(9) },
+        selectionRange: { start: at(5), end: at(5) },
+      },
+    ]);
+    assert.equal(enclosingSymbol(nodes, at(5))?.name, "b");
   });
 });

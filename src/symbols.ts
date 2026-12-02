@@ -30,19 +30,24 @@ function fromDocumentSymbol(
   symbol: DocumentSymbol,
   parents: string[]
 ): SymbolNode {
+  // gopls lists a method at the top level as `(*T).Name`: T is its parent.
+  const receiver = RECEIVER.exec(symbol.name)?.[1];
+  const own = receiver === undefined ? parents : [...parents, receiver];
   return {
     name: symbol.name,
     kind: symbol.kind,
     detail: symbol.detail,
     range: symbol.range,
-    parents,
+    parents: own,
     children: (symbol.children ?? []).map((child) =>
-      fromDocumentSymbol(child, [...parents, symbol.name])
+      fromDocumentSymbol(child, [...own, plainName(symbol.name)])
     ),
   };
 }
 
-/** Flat answers (SymbolInformation) name the container instead of nesting: keep it as the parent. */
+/** `(*Stack[T]).Push` → `Stack`. */
+const RECEIVER = /^\(\*?([\w.]+)(?:\[[^\]]*\])?\)\./u;
+
 function fromSymbolInformation(symbol: SymbolInformation): SymbolNode {
   return {
     name: symbol.name,
@@ -53,9 +58,58 @@ function fromSymbolInformation(symbol: SymbolInformation): SymbolNode {
   };
 }
 
+function before(a: Position, b: Position): boolean {
+  return a.line < b.line || (a.line === b.line && a.character < b.character);
+}
+
+function within(inner: Range, outer: Range): boolean {
+  return !before(inner.start, outer.start) && !before(outer.end, inner.end);
+}
+
+/**
+ * Flat answers (SymbolInformation) list every symbol at one level: nest
+ * each inside the smallest earlier symbol whose range holds it, so that
+ * name paths, depth and the enclosing symbol work as with nested answers.
+ * A symbol no range holds keeps its containerName as parent.
+ */
+function nest(flat: SymbolNode[]): SymbolNode[] {
+  const sorted = flat.toSorted((a, b) =>
+    before(a.range.start, b.range.start)
+      ? -1
+      : before(b.range.start, a.range.start)
+        ? 1
+        : before(b.range.end, a.range.end)
+          ? -1
+          : 1
+  );
+  const roots: SymbolNode[] = [];
+  const open: SymbolNode[] = [];
+  for (const node of sorted) {
+    while (
+      open.length > 0 &&
+      !within(node.range, open.at(-1)?.range ?? NO_RANGE)
+    ) {
+      open.pop();
+    }
+    const parent = open.at(-1);
+    if (parent === undefined) {
+      roots.push(node);
+    } else {
+      node.parents = [...parent.parents, plainName(parent.name)];
+      parent.children.push(node);
+    }
+    open.push(node);
+  }
+  return roots;
+}
+
 export function toNodes(
   symbols: readonly (DocumentSymbol | SymbolInformation)[]
 ): SymbolNode[] {
+  const flat = symbols.filter((symbol) => "location" in symbol);
+  if (flat.length > 0 && flat.length === symbols.length) {
+    return nest(flat.map(fromSymbolInformation));
+  }
   return symbols.map((symbol) =>
     "location" in symbol
       ? fromSymbolInformation(symbol)
@@ -63,19 +117,32 @@ export function toNodes(
   );
 }
 
-/** The outline of `file`, which the server opens first. */
+/**
+ * The outline of `file`. A file the server did not have open is opened for
+ * the request and closed after it, so a search over many files does not
+ * leave the server analysing all of them.
+ */
 export async function fileSymbols(
   server: LspServer,
-  file: string
+  file: string,
+  timeoutMs?: number
 ): Promise<SymbolNode[]> {
-  const { exists } = await server.sync(file);
+  const { exists } = await server.sync(file, { transient: true });
   if (!exists) {
     return [];
   }
-  const symbols = await server.request<
-    DocumentSymbol[] | SymbolInformation[] | null
-  >("textDocument/documentSymbol", { textDocument: { uri: toUri(file) } });
-  return toNodes(symbols ?? []);
+  try {
+    const symbols = await server.request<
+      DocumentSymbol[] | SymbolInformation[] | null
+    >(
+      "textDocument/documentSymbol",
+      { textDocument: { uri: toUri(file) } },
+      timeoutMs
+    );
+    return toNodes(symbols ?? []);
+  } finally {
+    await server.closeTransient(file);
+  }
 }
 
 /**
@@ -90,14 +157,14 @@ export function* allSymbols(nodes: SymbolNode[]): Generator<SymbolNode> {
 }
 
 export function namePathOf(node: SymbolNode): string {
-  return [...node.parents, node.name].join("/");
+  return [...node.parents, plainName(node.name)].join("/");
 }
 
 /**
  * A name as a name path spells it: without the signature some servers add
  * (`greet(name)`), or the receiver gopls puts before a method (`(*T).Run`).
  */
-function plainName(name: string): string {
+export function plainName(name: string): string {
   return name
     .replace(/^\([^)]*\)\./u, "")
     .replace(/\(.*$/su, "")
@@ -136,22 +203,27 @@ export function matchesNamePath(
     return false;
   }
   const tail = path.slice(path.length - segments.length);
-  return segments.every((segment, index) => {
-    const name = tail[index] ?? "";
-    const last = index === segments.length - 1;
-    return last && substring ? name.includes(segment) : name === segment;
-  });
+  return segments.every((segment, index) =>
+    nameMatches(
+      tail[index] ?? "",
+      segment,
+      substring && index === segments.length - 1
+    )
+  );
 }
 
+/** A plain name against one segment of a name path. */
+export function nameMatches(
+  name: string,
+  segment: string,
+  substring: boolean
+): boolean {
+  return substring ? name.includes(segment) : name === segment;
+}
+
+/** LSP ranges include their start and exclude their end. */
 function contains(range: Range, position: Position): boolean {
-  const { start, end } = range;
-  const afterStart =
-    position.line > start.line ||
-    (position.line === start.line && position.character >= start.character);
-  const beforeEnd =
-    position.line < end.line ||
-    (position.line === end.line && position.character <= end.character);
-  return afterStart && beforeEnd;
+  return !before(position, range.start) && before(position, range.end);
 }
 
 /** The innermost symbol whose range holds `position`. */
@@ -167,10 +239,15 @@ export function enclosingSymbol(
   return undefined;
 }
 
+/** The 0-based last line of a range: an end at column 0 stops before its line. */
+export function lastLine(range: Range): number {
+  const { start, end } = range;
+  return end.character === 0 && end.line > start.line ? end.line - 1 : end.line;
+}
+
 /** `12` or `12-20`: the symbol's 1-based lines. */
 export function lineSpan(range: Range): string {
-  const { start, end } = range;
-  return start.line === end.line
-    ? `${start.line + 1}`
-    : `${start.line + 1}-${end.line + 1}`;
+  const first = range.start.line + 1;
+  const last = lastLine(range) + 1;
+  return first === last ? `${first}` : `${first}-${last}`;
 }
