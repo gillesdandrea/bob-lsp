@@ -97,7 +97,7 @@ export function sessionStartText(workspace: string, config: Config): string {
   if (ready.length > 0) {
     const served = ready.map((def) => `${def.label} (${def.id})`).join(", ");
     lines.push(
-      `bob-lsp: the \`${TOOL_NAME}\` tool answers definition, references, hover, symbol and diagnostics questions for ${served}. Prefer it to text search for what a name refers to and where it is used. After each edit, errors the edit introduced are reported back to you.`
+      `bob-lsp: the \`${TOOL_NAME}\` tool answers definition, references, hover, symbol and diagnostics questions for ${served}. Prefer it to text search for what a name refers to and where it is used. After each edit, bob-lsp reports the errors that edit introduced.`
     );
   }
   if (missing.length === 0) {

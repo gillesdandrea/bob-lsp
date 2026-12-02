@@ -64,7 +64,7 @@ export function pluginFiles(): Record<string, unknown> {
       name: PLUGIN_NAME,
       displayName: "bob-lsp",
       description:
-        "Language-server code intelligence: definitions, references, hover, symbols, and the errors each edit introduces.",
+        "Language servers for IBM Bob Shell: definitions, references, types, symbols, and the errors each edit introduces.",
       version: VERSION,
       author: { name: "Gilles d'Andrea" },
       homepage: "https://github.com/gillesdandrea/bob-lsp",
