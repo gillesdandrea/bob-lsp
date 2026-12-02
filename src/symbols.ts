@@ -162,13 +162,61 @@ export function namePathOf(node: SymbolNode): string {
 
 /**
  * A name as a name path spells it: without the signature some servers add
- * (`greet(name)`), or the receiver gopls puts before a method (`(*T).Run`).
+ * (`greet(name)`), the receiver gopls puts before a method (`(*T).Run`), or,
+ * for a Rust impl block, only the type it is for (`impl Display for
+ * Greeter` is `Greeter`), so that `Greeter/fmt` names its method.
  */
 export function plainName(name: string): string {
+  const implType = rustImplType(name);
+  if (implType !== undefined) {
+    return implType;
+  }
   return name
     .replace(/^\([^)]*\)\./u, "")
     .replace(/\(.*$/su, "")
     .trim();
+}
+
+/** The end of the generic parameters that open `text` at `start`, nested ones included. */
+function closingAngle(text: string, start: number): number {
+  let depth = 0;
+  for (let index = start; index < text.length; index += 1) {
+    if (text[index] === "<") {
+      depth += 1;
+    } else if (text[index] === ">") {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+  return text.length;
+}
+
+/**
+ * The type of a rust-analyzer impl block's name: `impl Greeter`,
+ * `impl fmt::Display for Greeter`, `impl<T: Display> Shout for Vec<T>`
+ * give Greeter, Greeter and Vec. Undefined for any other name.
+ */
+function rustImplType(name: string): string | undefined {
+  if (!/^impl\b/u.test(name)) {
+    return undefined;
+  }
+  let rest = name.slice("impl".length);
+  if (rest.startsWith("<")) {
+    rest = rest.slice(closingAngle(rest, 0) + 1);
+  }
+  const target = / for (.+)$/su.exec(rest)?.[1] ?? rest;
+  const withoutGenerics = target.slice(
+    0,
+    target.includes("<") ? target.indexOf("<") : undefined
+  );
+  const type = withoutGenerics
+    .trim()
+    .replace(/^&(?:'\w+\s+)?(?:mut\s+)?/u, "")
+    .split("::")
+    .at(-1);
+  return type === undefined || type === "" ? undefined : type;
 }
 
 export interface NamePath {

@@ -24,6 +24,7 @@ import {
   matchesNamePath,
   namePathOf,
   parseNamePath,
+  plainName,
   toNodes,
 } from "../src/symbols.ts";
 import type { SymbolNode } from "../src/symbols.ts";
@@ -347,5 +348,54 @@ describe("symbol nodes", () => {
       },
     ]);
     assert.equal(enclosingSymbol(nodes, at(5))?.name, "b");
+  });
+});
+
+describe("Rust impl blocks", () => {
+  it("name their methods by the type the block is for", () => {
+    for (const [block, type] of [
+      ["impl Greeter", "Greeter"],
+      ["impl fmt::Display for Greeter", "Greeter"],
+      ["impl<T: fmt::Display> Shout for Vec<T>", "Vec"],
+      ["impl<I: Iterator<Item = u8>> Read for crate::io::Bytes<I>", "Bytes"],
+      ["impl<'a> From<&'a str> for &'a mut Greeter", "Greeter"],
+    ] as const) {
+      assert.equal(plainName(block), type);
+      const [impl] = toNodes([
+        {
+          name: block,
+          kind: 19,
+          range: {
+            start: { line: 0, character: 0 },
+            end: { line: 9, character: 0 },
+          },
+          selectionRange: {
+            start: { line: 0, character: 0 },
+            end: { line: 0, character: 4 },
+          },
+          children: [
+            {
+              name: "run",
+              kind: 6,
+              range: {
+                start: { line: 1, character: 0 },
+                end: { line: 3, character: 0 },
+              },
+              selectionRange: {
+                start: { line: 1, character: 0 },
+                end: { line: 1, character: 3 },
+              },
+            },
+          ],
+        },
+      ]);
+      const method = impl?.children[0];
+      assert.ok(method);
+      assert.ok(
+        matchesNamePath(method, parseNamePath(`${type}/run`), false),
+        block
+      );
+    }
+    assert.equal(plainName("implement"), "implement");
   });
 });
