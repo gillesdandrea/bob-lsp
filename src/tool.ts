@@ -22,6 +22,16 @@ import type {
   SymbolInformation,
 } from "./lsp/types.ts";
 import { displayPath, resolveFile } from "./paths.ts";
+import {
+  allSymbols,
+  enclosingSymbol,
+  fileSymbols,
+  lineSpan,
+  matchesNamePath,
+  namePathOf,
+  parseNamePath,
+} from "./symbols.ts";
+import type { NamePath, SymbolNode } from "./symbols.ts";
 import { isNonEmpty } from "./util.ts";
 
 export const OPERATIONS = [
@@ -31,6 +41,7 @@ export const OPERATIONS = [
   "hover",
   "documentSymbol",
   "workspaceSymbol",
+  "findSymbol",
   "incomingCalls",
   "outgoingCalls",
   "diagnostics",
@@ -45,8 +56,9 @@ export const TOOL_DESCRIPTION = `Code intelligence from the project's language s
 Prefer it to grep when you need to know what a name refers to, where it is defined or used, or what type it has: it follows imports, overloads and re-exports that text search misses.
 
 Operations:
-- goToDefinition, goToImplementation, findReferences, hover, incomingCalls, outgoingCalls: need filePath and a position. Give line (1-based) and either character (1-based) or symbol (the name on that line). With symbol and no line, the first occurrence of the name in the file is used.
-- documentSymbol: the outline of filePath.
+- goToDefinition, goToImplementation, findReferences, hover, incomingCalls, outgoingCalls: need filePath and a position. Give line (1-based) and either character (1-based) or symbol (the name on that line). With symbol and no line, the first occurrence of the name in the file is used. findReferences groups the references by the symbol that contains each one.
+- documentSymbol: the outline of filePath. depth 0 lists the top-level symbols only; use it first on an unfamiliar file.
+- findSymbol: the symbols matching namePath, a name or a path of enclosing names such as Class/method, in filePath; with workspace true, in the whole project (filePath then picks the language). depth adds children, includeBody adds the source, substringMatching lets the last name match part of a name.
 - workspaceSymbol: symbols matching query, from the language server of filePath (any file of that language).
 - diagnostics: errors and warnings in filePath now.
 
@@ -79,6 +91,36 @@ export const toolInput = {
     .string()
     .optional()
     .describe("For workspaceSymbol: the name or prefix to search for."),
+  namePath: z
+    .string()
+    .optional()
+    .describe(
+      "For findSymbol: a name, or enclosing names and the name such as Class/method. A leading / anchors it at the top level of the file."
+    ),
+  depth: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      "Levels of children to show: for documentSymbol all by default, 0 for top-level symbols only; for findSymbol none by default."
+    ),
+  includeBody: z
+    .boolean()
+    .optional()
+    .describe("For findSymbol: also return each symbol's source."),
+  substringMatching: z
+    .boolean()
+    .optional()
+    .describe(
+      "For findSymbol: the last name of namePath may match part of a name."
+    ),
+  workspace: z
+    .boolean()
+    .optional()
+    .describe(
+      "For findSymbol: search the whole project, with the language server of filePath, instead of filePath alone."
+    ),
 };
 
 export interface ToolInput {
@@ -88,9 +130,21 @@ export interface ToolInput {
   character?: number;
   symbol?: string;
   query?: string;
+  namePath?: string;
+  depth?: number;
+  includeBody?: boolean;
+  substringMatching?: boolean;
+  workspace?: boolean;
 }
 
 const MAX_RESULTS = 100;
+/** findSymbol: the most symbols one answer shows, and the most files a project search opens. */
+const MAX_MATCHES = 20;
+const MAX_SEARCH_FILES = 20;
+/** The longest body findSymbol returns, in lines. */
+const MAX_BODY_LINES = 200;
+/** findReferences: the most files whose outline is read to group references. */
+const MAX_GROUPED_FILES = 30;
 
 /** A problem with the request itself, reported to the model as a tool error. */
 export class ToolError extends Error {
@@ -169,7 +223,7 @@ export function resolvePosition(text: string, input: ToolInput): Position {
 class Sources {
   private readonly files = new Map<string, Promise<string[] | null>>();
 
-  async line(path: string, line: number): Promise<string> {
+  private async lines(path: string): Promise<string[] | null> {
     let lines = this.files.get(path);
     if (lines === undefined) {
       lines = readFile(path, "utf-8")
@@ -177,8 +231,24 @@ class Sources {
         .catch(() => null);
       this.files.set(path, lines);
     }
-    const text = (await lines)?.[line]?.trim() ?? "";
+    return await lines;
+  }
+
+  async line(path: string, line: number): Promise<string> {
+    const text = (await this.lines(path))?.[line]?.trim() ?? "";
     return text.length > 120 ? `${text.slice(0, 117)}…` : text;
+  }
+
+  /** The source of `range`, whole lines, fenced; at most MAX_BODY_LINES of them. */
+  async body(path: string, range: Range): Promise<string[]> {
+    const all = (await this.lines(path)) ?? [];
+    const lines = all.slice(range.start.line, range.end.line + 1);
+    const shown = lines.slice(0, MAX_BODY_LINES);
+    const cut =
+      lines.length > shown.length
+        ? [`… ${lines.length - shown.length} more lines`]
+        : [];
+    return ["```", ...shown, ...cut, "```"];
   }
 }
 
@@ -289,6 +359,132 @@ function outline(
   return lines;
 }
 
+/** The outline, `depth` levels of children below the given symbols. */
+function symbolTree(nodes: SymbolNode[], depth: number, level = 0): string[] {
+  return nodes.flatMap((node) => {
+    const detail = isNonEmpty(node.detail) ? ` ${node.detail}` : "";
+    // A flat answer has its container only as a name: show the path.
+    const name = node.parents.length > level ? namePathOf(node) : node.name;
+    const line = `${"  ".repeat(level)}${symbolKind(node.kind)} ${name}${detail} (${lineSpan(node.range)})`;
+    return [
+      line,
+      ...(depth > 0 ? symbolTree(node.children, depth - 1, level + 1) : []),
+    ];
+  });
+}
+
+/** The files a project search looks in: those where the server knows a symbol with the last name of the path. */
+async function searchFiles(
+  server: LspServer,
+  pattern: NamePath,
+  first: string
+): Promise<string[]> {
+  const query = pattern.segments.at(-1) ?? "";
+  const symbols =
+    (await server.request<SymbolInformation[] | null>("workspace/symbol", {
+      query,
+    })) ?? [];
+  const files = [
+    first,
+    ...symbols.map((symbol) => fromUri(symbol.location.uri)),
+  ];
+  return [...new Set(files)].slice(0, MAX_SEARCH_FILES);
+}
+
+async function findSymbol(
+  server: LspServer,
+  formatter: Formatter,
+  file: string,
+  input: ToolInput
+): Promise<string> {
+  if (!isNonEmpty(input.namePath)) {
+    throw new ToolError("findSymbol needs namePath, such as Class/method");
+  }
+  const pattern = parseNamePath(input.namePath);
+  const substring = input.substringMatching === true;
+  const files =
+    input.workspace === true
+      ? await searchFiles(server, pattern, file)
+      : [file];
+  const found: { file: string; node: SymbolNode }[] = [];
+  for (const candidate of files) {
+    for (const node of allSymbols(await fileSymbols(server, candidate))) {
+      if (matchesNamePath(node, pattern, substring)) {
+        found.push({ file: candidate, node });
+      }
+    }
+  }
+  if (found.length === 0) {
+    const where =
+      input.workspace === true
+        ? "in the project"
+        : `in ${displayPath(formatter.workspace, file)}`;
+    return `No symbol matches "${input.namePath}" ${where}.`;
+  }
+  const sections = await Promise.all(
+    found.slice(0, MAX_MATCHES).map(async ({ file: path, node }) => {
+      const head = `${symbolKind(node.kind)} ${namePathOf(node)} (${displayPath(formatter.workspace, path)}:${lineSpan(node.range)})`;
+      const depth = input.depth ?? 0;
+      const children = depth > 0 ? symbolTree(node.children, depth - 1, 1) : [];
+      const body =
+        input.includeBody === true
+          ? await formatter.sources.body(path, node.range)
+          : [];
+      return [head, ...children, ...body].join("\n");
+    })
+  );
+  const rest =
+    found.length > MAX_MATCHES
+      ? [`… and ${found.length - MAX_MATCHES} more`]
+      : [];
+  return [...sections, ...rest].join("\n\n");
+}
+
+/**
+ * The references grouped by file, then by the symbol that contains each
+ * one: the referencing symbols. Files past MAX_GROUPED_FILES are listed
+ * without grouping, to bound the outlines read.
+ */
+async function groupedReferences(
+  server: LspServer,
+  formatter: Formatter,
+  references: Location[]
+): Promise<string> {
+  const byFile = new Map<string, Location[]>();
+  for (const reference of references.slice(0, MAX_RESULTS)) {
+    const path = fromUri(reference.uri);
+    byFile.set(path, [...(byFile.get(path) ?? []), reference]);
+  }
+  const lines: string[] = [];
+  let index = 0;
+  for (const [path, refs] of byFile) {
+    lines.push(displayPath(formatter.workspace, path));
+    const nodes =
+      index < MAX_GROUPED_FILES
+        ? await fileSymbols(server, path).catch(() => [])
+        : [];
+    index += 1;
+    const groups = new Map<SymbolNode | undefined, Location[]>();
+    for (const ref of refs) {
+      const owner = enclosingSymbol(nodes, ref.range.start);
+      groups.set(owner, [...(groups.get(owner) ?? []), ref]);
+    }
+    for (const [owner, group] of groups) {
+      lines.push(
+        owner === undefined
+          ? "  (top level)"
+          : `  ${symbolKind(owner.kind)} ${namePathOf(owner)} (${lineSpan(owner.range)})`
+      );
+      for (const ref of group) {
+        const source = await formatter.sources.line(path, ref.range.start.line);
+        const at = `${ref.range.start.line + 1}:${ref.range.start.character + 1}`;
+        lines.push(`    ${at}${source === "" ? "" : `: ${source}`}`);
+      }
+    }
+  }
+  return [...lines, ...more(references.length)].join("\n");
+}
+
 async function callHierarchy(
   server: LspServer,
   formatter: Formatter,
@@ -360,11 +556,14 @@ export async function runTool(
   const textDocument = { uri: toUri(file) };
 
   if (input.operation === "documentSymbol") {
-    const symbols = await server.request<
-      DocumentSymbol[] | SymbolInformation[] | null
-    >("textDocument/documentSymbol", { textDocument });
-    const lines = outline(symbols ?? [], formatter);
+    const lines = symbolTree(
+      await fileSymbols(server, file),
+      input.depth ?? Number.POSITIVE_INFINITY
+    );
     return lines.length === 0 ? "No symbols." : lines.join("\n");
+  }
+  if (input.operation === "findSymbol") {
+    return await findSymbol(server, formatter, file, input);
   }
   if (input.operation === "workspaceSymbol") {
     if (input.query === undefined) {
@@ -398,13 +597,13 @@ export async function runTool(
       );
     }
     case "findReferences": {
-      return await formatter.locations(
-        await server.request("textDocument/references", {
-          ...position,
-          context: { includeDeclaration: true },
-        }),
-        "No references found."
+      const references = await server.request<Location[] | null>(
+        "textDocument/references",
+        { ...position, context: { includeDeclaration: true } }
       );
+      return references === null || references.length === 0
+        ? "No references found."
+        : await groupedReferences(server, formatter, references);
     }
     case "hover": {
       return (

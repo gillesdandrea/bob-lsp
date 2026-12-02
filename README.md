@@ -15,9 +15,17 @@ bob-lsp is unofficial and is not an IBM product.
 
 - An `lsp` tool, read-only and approved without asking, with the
   operations `goToDefinition`, `goToImplementation`, `findReferences`,
-  `hover`, `documentSymbol`, `workspaceSymbol`, `incomingCalls`,
-  `outgoingCalls` and `diagnostics`. A position is a line plus a column or
-  a symbol name, so Bob does not need to count characters.
+  `hover`, `documentSymbol`, `findSymbol`, `workspaceSymbol`,
+  `incomingCalls`, `outgoingCalls` and `diagnostics`. A position is a line
+  plus a column or a symbol name, so Bob does not need to count characters.
+  - `documentSymbol` outlines a file; `depth: 0` lists only its top-level
+    symbols.
+  - `findSymbol` finds symbols by name path, such as `Greeter/hello`, in a
+    file or with `workspace: true` in the whole project. `depth` adds their
+    children, `includeBody` their source, and `substringMatching` lets the
+    last name match part of a name.
+  - `findReferences` groups the references by the symbol that contains
+    each one, such as `Method Greeter/hello`, with the line of source.
 - After each `apply_diff`, `insert_content`, `search_and_replace` and
   `write_file`, the errors that edit introduced in the edited file.
   bob-lsp compares the file's errors before and after the edit, so errors

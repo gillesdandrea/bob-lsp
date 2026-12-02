@@ -18,7 +18,10 @@ describe(
     const workspace = project({
       "pyproject.toml": "[project]\nname = 'demo'\n",
       "pkg/__init__.py": "",
-      "pkg/util.py": 'def greet(name: str) -> str:\n    return "hi " + name\n',
+      "pkg/util.py":
+        'def greet(name: str) -> str:\n    return "hi " + name\n\n\nclass Greeter:\n    def hello(self) -> str:\n        return greet("class")\n',
+      "pkg/other.py":
+        "class Other:\n    def hello(self) -> None:\n        pass\n",
       "main.py":
         'from pkg.util import greet\n\nold: int = "already broken"\nprint(greet("bob"))\n',
     });
@@ -51,8 +54,8 @@ describe(
         filePath: "pkg/util.py",
         symbol: "greet",
       });
-      assert.match(text, /main\.py:1:/u);
-      assert.match(text, /main\.py:4:/u);
+      assert.match(text, /^main\.py$/mu);
+      assert.match(text, /^ {4}4:\d+: print\(greet\("bob"\)\)$/mu);
     });
 
     it("hovers", async () => {
@@ -71,6 +74,72 @@ describe(
         filePath: "pkg/util.py",
       });
       assert.match(text, /Function greet/u);
+    });
+
+    it("lists only the top-level symbols with depth 0", async () => {
+      const text = await bridge.text({
+        operation: "documentSymbol",
+        filePath: "pkg/util.py",
+        depth: 0,
+      });
+      assert.match(text, /^Function greet/mu);
+      assert.match(text, /^Class Greeter \(5-7\)$/mu);
+      assert.doesNotMatch(text, /hello/u);
+    });
+
+    it("finds a symbol by name path, with its body", async () => {
+      const text = await bridge.text({
+        operation: "findSymbol",
+        filePath: "pkg/util.py",
+        namePath: "Greeter/hello",
+        includeBody: true,
+      });
+      assert.match(text, /^Method Greeter\/hello \(pkg\/util\.py:6-7\)/u);
+      assert.match(text, /return greet\("class"\)/u);
+    });
+
+    it("finds a symbol in the whole project", async () => {
+      const text = await bridge.text({
+        operation: "findSymbol",
+        filePath: "main.py",
+        namePath: "hello",
+        workspace: true,
+      });
+      assert.match(text, /Greeter\/hello \(pkg\/util\.py:6-7\)/u);
+      assert.match(text, /Other\/hello \(pkg\/other\.py:2-3\)/u);
+    });
+
+    it("anchors a name path and matches part of a name", async () => {
+      const anchored = await bridge.text({
+        operation: "findSymbol",
+        filePath: "pkg/util.py",
+        namePath: "/hello",
+      });
+      assert.match(anchored, /^No symbol matches/u);
+      const partial = await bridge.text({
+        operation: "findSymbol",
+        filePath: "pkg/util.py",
+        namePath: "Greet",
+        substringMatching: true,
+        depth: 1,
+      });
+      assert.match(partial, /^Class Greeter .*\n {2}Method hello/mu);
+    });
+
+    it("groups references by the symbol that contains them", async () => {
+      const text = await bridge.text({
+        operation: "findReferences",
+        filePath: "pkg/util.py",
+        symbol: "greet",
+      });
+      assert.match(
+        text,
+        /^main\.py\n {2}\(top level\)\n {4}1:\d+: from pkg\.util import greet/mu
+      );
+      assert.match(
+        text,
+        /^ {2}Method Greeter\/hello \(6-7\)\n {4}7:\d+: return greet\("class"\)/mu
+      );
     });
 
     it("reports diagnostics", async () => {

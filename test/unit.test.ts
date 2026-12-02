@@ -19,6 +19,12 @@ import {
 } from "../src/diagnostics.ts";
 import type { Diagnostic } from "../src/lsp/types.ts";
 import { findRoot, realPath } from "../src/paths.ts";
+import {
+  enclosingSymbol,
+  matchesNamePath,
+  parseNamePath,
+} from "../src/symbols.ts";
+import type { SymbolNode } from "../src/symbols.ts";
 import { resolvePosition } from "../src/tool.ts";
 import type { ToolInput } from "../src/tool.ts";
 import { VERSION } from "../src/version.ts";
@@ -249,4 +255,59 @@ it("VERSION matches package.json", () => {
     readFileSync(new URL("../package.json", import.meta.url), "utf-8")
   );
   assert.equal((pkg as { version: string }).version, VERSION);
+});
+
+describe("name paths", () => {
+  const range = (start: number, end: number) => ({
+    start: { line: start, character: 0 },
+    end: { line: end, character: 0 },
+  });
+  const method: SymbolNode = {
+    name: "run(int)",
+    kind: 6,
+    range: range(3, 5),
+    parents: ["Outer", "Inner"],
+    children: [],
+  };
+  const tree: SymbolNode[] = [
+    {
+      name: "Outer",
+      kind: 5,
+      range: range(0, 9),
+      parents: [],
+      children: [
+        {
+          name: "Inner",
+          kind: 5,
+          range: range(2, 6),
+          parents: ["Outer"],
+          children: [method],
+        },
+      ],
+    },
+  ];
+
+  it("matches the end of the path, without the signature", () => {
+    const match = (text: string, substring = false) =>
+      matchesNamePath(method, parseNamePath(text), substring);
+    assert.ok(match("run"));
+    assert.ok(match("Inner/run"));
+    assert.ok(match("/Outer/Inner/run"));
+    assert.ok(!match("/Inner/run"));
+    assert.ok(!match("Outer/run"));
+    assert.ok(!match("ru"));
+    assert.ok(match("ru", true));
+  });
+
+  it("finds the innermost symbol around a position", () => {
+    assert.equal(
+      enclosingSymbol(tree, { line: 4, character: 2 })?.name,
+      "run(int)"
+    );
+    assert.equal(
+      enclosingSymbol(tree, { line: 7, character: 0 })?.name,
+      "Outer"
+    );
+    assert.equal(enclosingSymbol(tree, { line: 12, character: 0 }), undefined);
+  });
 });
