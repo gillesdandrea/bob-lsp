@@ -230,6 +230,22 @@ npm run fix        # format and fix lint
 The tests run pyright and vtsls when they are on `PATH`, and skip each
 language otherwise.
 
+### Release
+
+Set the new version in `package.json` and `src/version.ts` (a test checks
+they match), merge it to `main`, then tag that commit:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The tag starts `.github/workflows/publish.yml`, which checks that the tag
+matches `package.json`, runs the checks and the build, and publishes to npm
+through trusted publishing, so the repository holds no npm token. npm's
+trusted publisher settings for the package must name this repository and
+that workflow file; a version already on npm is not published again.
+
 ## License
 
 [MIT](LICENSE)
