@@ -1,5 +1,12 @@
 import { spawn } from "node:child_process";
-import { openSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import { z } from "zod";
@@ -75,14 +82,62 @@ function installInBackground(ids: string[]): string | undefined {
   if (cli === undefined) {
     return undefined;
   }
-  const logFile = join(ensureSocketDir(), "install.log");
+  const dir = ensureSocketDir();
+  const logFile = join(dir, "install.log");
+  const lockFile = join(dir, "install.pid");
+  if (!takeInstallLock(lockFile)) {
+    // Another session's install is still running: two global installs of one package can break it.
+    return logFile;
+  }
   const out = openSync(logFile, "a");
   const child = spawn(process.execPath, [cli, "install", ...ids], {
     detached: true,
     stdio: ["ignore", out, out],
   });
+  writeFileSync(lockFile, String(child.pid ?? ""));
   child.unref();
   return logFile;
+}
+
+/** How long a lock without a readable pid counts as held: the moment between taking it and writing the pid. */
+const LOCK_GRACE_MS = 10_000;
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: alive, but another user's.
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+}
+
+/** Takes the install lock, unless a running install holds it. A lock left by a finished install is taken over. */
+function takeInstallLock(lockFile: string): boolean {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      closeSync(openSync(lockFile, "wx"));
+      return true;
+    } catch {
+      // Held: by a live install, or left behind.
+    }
+    let holder = Number.NaN;
+    let age = 0;
+    try {
+      holder = Number(readFileSync(lockFile, "utf-8").trim() || Number.NaN);
+      age = Date.now() - statSync(lockFile).mtimeMs;
+    } catch {
+      continue;
+    }
+    const held = Number.isInteger(holder)
+      ? isAlive(holder)
+      : age < LOCK_GRACE_MS;
+    if (held) {
+      return false;
+    }
+    rmSync(lockFile, { force: true });
+  }
+  return false;
 }
 
 /** What Bob should know at the start of a session: which languages the tool serves, and what is missing. */

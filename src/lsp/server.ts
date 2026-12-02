@@ -44,6 +44,26 @@ export class NotInstalledError extends Error {
 interface OpenDocument {
   version: number;
   text: string;
+  /** Whether the server has published diagnostics since the last didOpen or didChange. */
+  answered: boolean;
+}
+
+export interface SyncResult {
+  exists: boolean;
+  /** The server's copy changed. */
+  changed: boolean;
+  /** The server had not yet published for the text this sync replaced. */
+  unanswered: boolean;
+}
+
+export interface DiagnosticsResult {
+  items: Diagnostic[];
+  /**
+   * The server reported on this text: a pull answer, a publish, or no change
+   * since its last publish. False when the wait ended in silence, where the
+   * items are a guess.
+   */
+  known: boolean;
 }
 
 interface Published {
@@ -110,6 +130,9 @@ export class LspServer {
   private readonly registrations = new Set<string>();
   private readonly stderrTail: string[] = [];
   private seq = 0;
+  /** Whether the server's publishes carry document versions; until one does, assume not. */
+  private sendsVersions = false;
+  private readonly syncs = new Map<string, Promise<SyncResult>>();
   private readonly progress = new Set<number | string>();
   private statusSeen = false;
   private markReady: () => void = () => {};
@@ -277,11 +300,22 @@ export class LspServer {
         diagnostics: Diagnostic[];
       }) => {
         this.seq += 1;
-        this.published.set(fromUri(params.uri), {
+        const path = fromUri(params.uri);
+        this.published.set(path, {
           items: params.diagnostics,
           version: params.version,
           seq: this.seq,
         });
+        if (params.version !== undefined) {
+          this.sendsVersions = true;
+        }
+        const doc = this.documents.get(path);
+        if (
+          doc !== undefined &&
+          (params.version === undefined || params.version >= doc.version)
+        ) {
+          doc.answered = true;
+        }
         if (!this.statusSeen) {
           this.markReady();
         }
@@ -361,9 +395,25 @@ export class LspServer {
   /**
    * Brings the server's copy of `path` in line with the disk: opens it, sends
    * its new text, or closes it when it is gone. Bob edits files on disk, so
-   * every request syncs its file first. True when the server's copy changed.
+   * every request syncs its file first. Syncs of one file run one after the
+   * other, so that a slow read cannot send older text after newer.
    */
-  async sync(path: string): Promise<{ exists: boolean; changed: boolean }> {
+  async sync(path: string): Promise<SyncResult> {
+    const previous = this.syncs.get(path) ?? Promise.resolve();
+    const next = previous
+      .catch(() => null)
+      .then(async () => await this.syncNow(path));
+    this.syncs.set(path, next);
+    try {
+      return await next;
+    } finally {
+      if (this.syncs.get(path) === next) {
+        this.syncs.delete(path);
+      }
+    }
+  }
+
+  private async syncNow(path: string): Promise<SyncResult> {
     let text: string | undefined;
     try {
       text = await readFile(path, "utf-8");
@@ -380,22 +430,24 @@ export class LspServer {
         this.documents.delete(path);
         this.published.delete(path);
       }
-      return { exists: false, changed: Boolean(doc) };
+      return { exists: false, changed: doc !== undefined, unanswered: false };
     }
     if (!doc) {
       const languageId =
         this.def.extensionToLanguage[extensionOf(path)] ?? "plaintext";
-      this.documents.set(path, { version: 1, text });
+      this.documents.set(path, { version: 1, text, answered: false });
       void this.connection.sendNotification("textDocument/didOpen", {
         textDocument: { uri, languageId, version: 1, text },
       });
-      return { exists: true, changed: true };
+      return { exists: true, changed: true, unanswered: false };
     }
     if (doc.text === text) {
-      return { exists: true, changed: false };
+      return { exists: true, changed: false, unanswered: !doc.answered };
     }
+    const unanswered = !doc.answered;
     doc.version += 1;
     doc.text = text;
+    doc.answered = false;
     void this.connection.sendNotification("textDocument/didChange", {
       textDocument: { uri, version: doc.version },
       contentChanges: [{ text }],
@@ -407,7 +459,7 @@ export class LspServer {
       textDocument: { uri },
       ...(includeText && { text }),
     });
-    return { exists: true, changed: true };
+    return { exists: true, changed: true, unanswered };
   }
 
   private supportsPull(): boolean {
@@ -418,11 +470,14 @@ export class LspServer {
   }
 
   /** The diagnostics of `path` as it is on disk now. */
-  async diagnostics(path: string, timeoutMs: number): Promise<Diagnostic[]> {
+  async diagnostics(
+    path: string,
+    timeoutMs: number
+  ): Promise<DiagnosticsResult> {
     const before = this.seq;
-    const { exists, changed } = await this.sync(path);
+    const { exists, changed, unanswered } = await this.sync(path);
     if (!exists) {
-      return [];
+      return { items: [], known: true };
     }
     await this.ready(timeoutMs);
     if (this.supportsPull()) {
@@ -436,7 +491,7 @@ export class LspServer {
           timeoutMs
         );
         if (report?.kind === "full") {
-          return report.items ?? [];
+          return { items: report.items ?? [], known: true };
         }
       } catch (error) {
         this.log(
@@ -444,19 +499,20 @@ export class LspServer {
         );
       }
     }
-    const known = this.published.get(path);
-    if (!changed && known) {
-      return known.items;
+    const last = this.published.get(path);
+    if (!changed && !unanswered && last !== undefined) {
+      return { items: last.items, known: true };
     }
     const silentWhenClean =
       !this.def.publishesWhenClean &&
-      (known === undefined || known.items.length === 0);
-    await this.waitForPublish(
+      (last === undefined || last.items.length === 0);
+    const known = await this.waitForPublish(
       path,
       before,
+      unanswered,
       silentWhenClean ? Math.min(timeoutMs, SILENT_CLEAN_MS) : timeoutMs
     );
-    return this.published.get(path)?.items ?? [];
+    return { items: this.published.get(path)?.items ?? [], known };
   }
 
   /**
@@ -471,28 +527,44 @@ export class LspServer {
     await Promise.race([this.readySignal, sleep(capMs)]);
   }
 
-  /** Resolves once the server has published diagnostics for the current text of `path` and gone quiet, or at the timeout. */
+  /**
+   * Resolves once the server has published for the current text of `path`
+   * since `after` and gone quiet, or at the timeout. True when such a publish
+   * arrived. When the replaced text was still `unanswered` and the server
+   * sends no versions, its first publish may describe the replaced text, so
+   * it takes two.
+   */
   private async waitForPublish(
     path: string,
     after: number,
+    unanswered: boolean,
     timeoutMs: number
-  ): Promise<void> {
-    await new Promise<void>((resolve) => {
+  ): Promise<boolean> {
+    return await new Promise<boolean>((resolve) => {
       let quiet: NodeJS.Timeout | undefined;
+      let count = 0;
+      let lastSeq = after;
       const finish = () => {
         clearTimeout(deadline);
         clearTimeout(quiet);
         this.waiters.delete(check);
-        resolve();
+        resolve(count > 0);
       };
       const check = () => {
         const published = this.published.get(path);
         const version = this.documents.get(path)?.version ?? 0;
-        const fresh =
-          published !== undefined &&
-          published.seq > after &&
-          (published.version === undefined || published.version >= version);
-        if (fresh) {
+        if (published === undefined || published.seq <= lastSeq) {
+          return;
+        }
+        lastSeq = published.seq;
+        const current =
+          published.version === undefined || published.version >= version;
+        if (!current) {
+          return;
+        }
+        count += 1;
+        const needed = unanswered && !this.sendsVersions ? 2 : 1;
+        if (count >= needed) {
           clearTimeout(quiet);
           quiet = setTimeout(finish, QUIET_MS);
         }

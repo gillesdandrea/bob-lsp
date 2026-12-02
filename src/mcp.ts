@@ -1,3 +1,5 @@
+import type { Server } from "node:net";
+
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
@@ -62,7 +64,13 @@ export async function runMcp(workspaceArgument?: string): Promise<void> {
     }
   );
 
-  const control = await startControl(workspace, manager, config, log);
+  // Without the socket the edit hooks cannot reach the bridge, but the tool still works.
+  let control: Server | undefined;
+  try {
+    control = await startControl(workspace, manager, config, log);
+  } catch (error) {
+    log(`edit diagnostics are off: ${errorMessage(error)}`);
+  }
 
   let closing = false;
   const close = () => {
@@ -70,7 +78,7 @@ export async function runMcp(workspaceArgument?: string): Promise<void> {
       return;
     }
     closing = true;
-    control.close();
+    control?.close();
     void manager.shutdown().finally(() => process.exit(0));
   };
   process.stdin.on("end", close);

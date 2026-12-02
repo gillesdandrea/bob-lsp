@@ -96,8 +96,7 @@ node dist/cli.js enable
 
 ## Configure
 
-`~/.bob/lsp-servers.json` applies in every folder, and a folder's
-`.bob/lsp-servers.json` applies on top of it. Every key is optional:
+`~/.bob/lsp-servers.json` applies in every folder. Every key is optional:
 
 ```json
 {
@@ -135,6 +134,16 @@ node dist/cli.js enable
 
 When two servers serve the same file type, the first one answers `lsp`
 requests and both report diagnostics.
+
+A folder's `.bob/lsp-servers.json` applies on top of it, but may set only
+the `diagnostics` keys and `servers.<id>.enabled`. That file comes with the
+repository, so bob-lsp refuses one that names a command, an installer or
+`autoInstall`: opening Bob in a cloned repository must not run programs the
+repository chose.
+
+```json
+{ "diagnostics": { "includeWarnings": true }, "servers": { "jdtls": { "enabled": false } } }
+```
 
 A server takes the fields of a Claude Code `.lsp.json` entry: `command`,
 `args`, `env`, `extensionToLanguage`, `initializationOptions` and

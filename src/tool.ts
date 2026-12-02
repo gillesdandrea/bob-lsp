@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 import { z } from "zod";
@@ -104,11 +105,17 @@ const escapeRegExp = (text: string) =>
 
 /** The column of `symbol` on `text` (a line), preferring a whole-word match. */
 function columnOf(text: string, symbol: string): number {
+  const word = wordColumn(text, symbol);
+  return word === -1 ? text.indexOf(symbol) : word;
+}
+
+/** The column of `symbol` as a whole word on `text`, or -1. */
+function wordColumn(text: string, symbol: string): number {
   const word = new RegExp(
     `(?<![\\w$])${escapeRegExp(symbol)}(?![\\w$])`,
     "u"
   ).exec(text);
-  return word ? word.index : text.indexOf(symbol);
+  return word === null ? -1 : word.index;
 }
 
 /** The 0-based position the input points at. */
@@ -118,10 +125,16 @@ export function resolvePosition(text: string, input: ToolInput): Position {
     if (!isNonEmpty(input.symbol)) {
       throw new ToolError(`${input.operation} needs line, or symbol`);
     }
-    for (const [index, line] of lines.entries()) {
-      const column = columnOf(line, input.symbol);
-      if (column >= 0) {
-        return { line: index, character: column };
+    // A whole word anywhere in the file wins over a part of a longer name.
+    for (const find of [
+      wordColumn,
+      (text: string, symbol: string) => text.indexOf(symbol),
+    ]) {
+      for (const [index, line] of lines.entries()) {
+        const column = find(line, input.symbol);
+        if (column !== -1) {
+          return { line: index, character: column };
+        }
       }
     }
     throw new ToolError(
@@ -317,13 +330,21 @@ export async function runTool(
   const file = resolveFile(workspace, input.filePath);
   const formatter = new Formatter(workspace);
 
+  if (!existsSync(file)) {
+    throw new ToolError(`${input.filePath} does not exist`);
+  }
+
   if (input.operation === "diagnostics") {
     const { items, served } = await manager.diagnostics(
       file,
       manager.config.diagnostics.timeoutMs
     );
     if (!served) {
+      // Explains why: no server for the file type, no project root, or not installed.
       await manager.primary(file);
+      throw new ToolError(
+        `no language server could check ${input.filePath}; see the bridge's log`
+      );
     }
     return items.length === 0
       ? `No diagnostics in ${displayPath(workspace, file)}.`

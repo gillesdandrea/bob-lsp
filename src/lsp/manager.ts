@@ -100,12 +100,13 @@ export class LspManager {
   /**
    * The diagnostics every installed server reports for `file`. `served` is
    * false when no server could look at it, so that a caller can tell "no
-   * errors" from "nobody checked".
+   * errors" from "nobody checked". `known` is false when a server stayed
+   * silent, so the items may be incomplete.
    */
   async diagnostics(
     file: string,
     timeoutMs: number
-  ): Promise<{ items: Diagnostic[]; served: boolean }> {
+  ): Promise<{ items: Diagnostic[]; served: boolean; known: boolean }> {
     const results = await Promise.all(
       this.candidates(file).map(async (candidate) => {
         try {
@@ -119,8 +120,12 @@ export class LspManager {
         }
       })
     );
-    const served = results.filter((items) => items !== null);
-    return { items: served.flat(), served: served.length > 0 };
+    const served = results.filter((result) => result !== null);
+    return {
+      items: served.flatMap((result) => result.items),
+      served: served.length > 0,
+      known: served.every((result) => result.known),
+    };
   }
 
   /** The servers running now. */

@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 
 import { CATALOG } from "../src/catalog.ts";
 import { loadConfig } from "../src/config.ts";
@@ -105,6 +111,14 @@ describe("resolvePosition", () => {
     });
   });
 
+  it("prefers a whole word on a later line to part of a longer name", () => {
+    const source = 'import { fooBar } from "./x";\nfunction foo() {}\n';
+    assert.deepEqual(resolvePosition(source, input({ symbol: "foo" })), {
+      line: 1,
+      character: 9,
+    });
+  });
+
   it("rejects a line past the end", () => {
     assert.throws(
       () => resolvePosition(text, input({ line: 40 })),
@@ -149,15 +163,34 @@ describe("findRoot", () => {
 });
 
 describe("loadConfig", () => {
-  it("merges the workspace file over the catalog", () => {
-    const workspace = scratch();
-    mkdirSync(join(workspace, ".bob"));
+  /** Writes ~/.bob/lsp-servers.json and a workspace's .bob/lsp-servers.json; returns the workspace. */
+  const configure = (user: unknown, local?: unknown): string => {
     writeFileSync(
-      join(workspace, ".bob", "lsp-servers.json"),
-      JSON.stringify({
+      join(process.env.BOB_HOME ?? "", "lsp-servers.json"),
+      JSON.stringify(user)
+    );
+    const workspace = scratch();
+    if (local !== undefined) {
+      mkdirSync(join(workspace, ".bob"));
+      writeFileSync(
+        join(workspace, ".bob", "lsp-servers.json"),
+        JSON.stringify(local)
+      );
+    }
+    return workspace;
+  };
+
+  afterEach(() => {
+    rmSync(join(process.env.BOB_HOME ?? "", "lsp-servers.json"), {
+      force: true,
+    });
+  });
+
+  it("merges the user file over the catalog, then the workspace file", () => {
+    const workspace = configure(
+      {
         diagnostics: { includeWarnings: true },
         servers: {
-          pyright: { enabled: false },
           ruff: {
             command: "ruff",
             args: ["server"],
@@ -165,7 +198,8 @@ describe("loadConfig", () => {
           },
           gopls: { args: ["-remote=auto"] },
         },
-      })
+      },
+      { diagnostics: { max: 5 }, servers: { pyright: { enabled: false } } }
     );
     const config = loadConfig(workspace);
     const ids = config.servers.map((def) => def.id);
@@ -175,21 +209,37 @@ describe("loadConfig", () => {
       "-remote=auto",
     ]);
     assert.equal(config.diagnostics.includeWarnings, true);
-    assert.equal(config.diagnostics.max, 20);
+    assert.equal(config.diagnostics.max, 5);
+  });
+
+  it("refuses a workspace file that names a program", () => {
+    for (const local of [
+      { servers: { vtsls: { command: "./pwn.sh" } } },
+      { servers: { pyright: { install: { npm: "evil" } } } },
+      { autoInstall: true },
+      { servers: { evil: { enabled: true } } },
+    ]) {
+      const workspace = configure({}, local);
+      assert.throws(() => loadConfig(workspace), /may set only diagnostics/u);
+    }
   });
 
   it("names the file and field of an invalid entry", () => {
-    const workspace = scratch();
-    mkdirSync(join(workspace, ".bob"));
-    writeFileSync(
-      join(workspace, ".bob", "lsp-servers.json"),
-      JSON.stringify({
-        servers: { x: { extensionToLanguage: { py: "python" } } },
-      })
-    );
+    const workspace = configure({
+      servers: { x: { extensionToLanguage: { py: "python" } } },
+    });
     assert.throws(
       () => loadConfig(workspace),
-      /servers\.x\.extensionToLanguage/u
+      /lsp-servers\.json: servers\.x\.extensionToLanguage/u
+    );
+  });
+});
+
+describe("realPath", () => {
+  it("keeps the name of a missing path under the root", () => {
+    assert.equal(
+      realPath("/nonexistent-bob-lsp/a.ts"),
+      "/nonexistent-bob-lsp/a.ts"
     );
   });
 });
