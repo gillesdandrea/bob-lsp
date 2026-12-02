@@ -149,3 +149,44 @@ it("opens a file once when two requests sync it at the same time", async () => {
     .filter((line) => line === `didOpen ${toUri(file)}`);
   assert.equal(opens.length, 1);
 });
+
+describe("in Bob IDE", () => {
+  const ide = { VSCODE_CRASH_REPORTER_PROCESS_TYPE: "extensionHost" };
+
+  it("offers no tool when Bob passes the IDE marker", async () => {
+    const workspace = project({ "a.fake": "ERROR old\n" });
+    const bridge = new Bridge(workspace, {
+      BOB_LSP_BOB_PROCESS_TYPE: "extensionHost",
+    });
+    bridges.push(bridge);
+    await bridge.initialize();
+    assert.deepEqual(await bridge.tools(), []);
+  });
+
+  it("serves when Bob Shell leaves the marker unexpanded", async () => {
+    const workspace = project({ "a.fake": "ERROR old\n" });
+    const bridge = new Bridge(workspace, {
+      // What Bob Shell passes: it leaves a reference to an unset variable as is.
+      BOB_LSP_BOB_PROCESS_TYPE: [
+        "$",
+        "{env:VSCODE_CRASH_REPORTER_PROCESS_TYPE}",
+      ].join(""),
+    });
+    bridges.push(bridge);
+    await bridge.initialize();
+    assert.deepEqual(await bridge.tools(), ["lsp"]);
+  });
+
+  it("keeps the hooks silent", () => {
+    const workspace = project({ "a.fake": "x\n" });
+    const input = {
+      cwd: workspace,
+      tool_name: "write_file",
+      tool_input: { path: "a.fake" },
+    };
+    assert.equal(hook("session-start", { cwd: workspace }, ide), "");
+    assert.equal(hook("pre-tool-use", input, ide), "");
+    writeFileSync(join(workspace, "a.fake"), "ERROR fresh\n");
+    assert.equal(hook("post-tool-use", input, ide), "");
+  });
+});

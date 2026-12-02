@@ -9,6 +9,7 @@ import { dirname, extname, join } from "node:path";
 
 import { bobHome } from "./config.ts";
 import { EDIT_TOOLS } from "./hooks.ts";
+import { BRIDGE_MARKER, IDE_MARKER } from "./host.ts";
 import { realPath, which } from "./paths.ts";
 import { TOOL_NAME } from "./tool.ts";
 import { isRecord, parseJson } from "./util.ts";
@@ -18,6 +19,9 @@ export const PLUGIN_NAME = "bob-lsp";
 
 /** Bob expands this reference in MCP arguments to the session's workspace folder. */
 const WORKSPACE_FOLDER = ["$", "{workspaceFolder}"].join("");
+
+/** A reference Bob expands, in MCP arguments and env, to a variable of its own environment. */
+const bobEnv = (name: string) => ["$", `{env:${name}}`].join("");
 
 /** Where Bob looks for the plugin: ~/.bob/plugins/bob-lsp, or <workspace>/.bob/plugins/bob-lsp. */
 export function pluginDir(workspace?: string): string {
@@ -74,6 +78,9 @@ export function pluginFiles(): Record<string, unknown> {
         lsp: {
           command: node,
           args: [cli, "mcp", "--workspace", WORKSPACE_FOLDER],
+          // Bob passes MCP servers only a few variables: hand over the one
+          // that tells Bob IDE from Bob Shell.
+          env: { [BRIDGE_MARKER]: bobEnv(IDE_MARKER) },
           alwaysAllow: [TOOL_NAME],
         },
       },

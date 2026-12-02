@@ -182,6 +182,21 @@ bridge for the new ones. An error is new when the file had no identical
 error before the edit (same severity, source, code and message) on any
 line, so an error the edit only moved is not reported.
 
+## Bob IDE
+
+Bob IDE loads plugins from the same `~/.bob/plugins` folder, but it already
+gets code intelligence from its editor, and Bob reports the errors each of
+its edits introduces from the editor's diagnostics. So in Bob IDE, bob-lsp
+offers no tool, starts no language server, and its hooks do nothing.
+
+bob-lsp knows it runs in Bob IDE from `VSCODE_CRASH_REPORTER_PROCESS_TYPE`,
+which VS Code sets to `extensionHost` in the process where Bob IDE runs and
+removes from the shells of its integrated terminal. A Bob Shell started in
+that terminal therefore still gets bob-lsp. The hooks read the variable
+directly. The MCP server gets it from `mcp.json`, through Bob's
+`${env:…}` expansion, and otherwise checks whether its parent is an
+Electron process.
+
 ## Limits
 
 - Bob starts MCP servers with only `HOME`, `LOGNAME`, `PATH`, `SHELL`,

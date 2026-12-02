@@ -14,6 +14,9 @@ export const bobHome = realPath(mkdtempSync(join(tmpdir(), "bob-lsp-home-")));
 export const runDir = realPath(mkdtempSync(join(tmpdir(), "bob-lsp-run-")));
 export const env: NodeJS.ProcessEnv = {
   ...process.env,
+  // As Bob Shell, even when the tests run inside Bob IDE.
+  VSCODE_CRASH_REPORTER_PROCESS_TYPE: undefined,
+  BOB_LSP_BOB_PROCESS_TYPE: undefined,
   BOB_HOME: bobHome,
   BOB_LSP_RUN_DIR: runDir,
 };

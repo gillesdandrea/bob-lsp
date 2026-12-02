@@ -20,6 +20,7 @@ import {
 } from "./control.ts";
 import type { CheckResult } from "./control.ts";
 import { relevantServers } from "./detect.ts";
+import { hookHost } from "./host.ts";
 import { installAdvice, installCommand, isInstalled } from "./install.ts";
 import {
   displayPath,
@@ -205,6 +206,10 @@ function postToolUseText(
 export async function runHook(event: HookEvent): Promise<void> {
   try {
     const raw = await readStdin();
+    if (hookHost() === "ide") {
+      // Bob IDE reports the errors an edit introduces itself.
+      return;
+    }
     const input = hookInputSchema.parse(
       raw.trim() === "" ? {} : parseJson(raw)
     );
