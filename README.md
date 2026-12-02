@@ -6,8 +6,9 @@ file Bob edits, bob-lsp tells Bob which errors that edit introduced.
 
 Bob Shell 2.1.0 has a list of language servers and reads `~/.bob/lsp.yaml`,
 but has no LSP client, so it never starts them. bob-lsp is a Bob plugin: an
-MCP server that runs the language servers, and hooks around Bob's edit
-tools. It uses the same language servers as Claude Code's LSP plugins.
+MCP server, the bridge, that runs the language servers, and hooks that run
+before and after Bob's edit tools. It uses the same language servers as
+Claude Code's LSP plugins.
 
 bob-lsp is unofficial and is not an IBM product.
 
@@ -17,7 +18,8 @@ bob-lsp is unofficial and is not an IBM product.
   operations `goToDefinition`, `goToImplementation`, `findReferences`,
   `hover`, `documentSymbol`, `findSymbol`, `workspaceSymbol`,
   `incomingCalls`, `outgoingCalls` and `diagnostics`. A position is a line
-  plus a column or a symbol name, so Bob does not need to count characters.
+  plus a column or a symbol name, or a symbol name alone for its first
+  occurrence in the file, so Bob does not need to count characters.
   - `documentSymbol` outlines a file; `depth: 0` lists only its top-level
     symbols.
   - `findSymbol` finds symbols by name path, such as `Greeter/hello`, in a
@@ -30,8 +32,8 @@ bob-lsp is unofficial and is not an IBM product.
   `write_file`, the errors that edit introduced in the edited file.
   bob-lsp compares the file's errors before and after the edit, so errors
   that were already there are not repeated, and a clean edit adds nothing.
-- At session start, a note naming the languages the tool serves in the
-  folder, and each missing language server with the command that installs
+- At session start, a note naming the languages the `lsp` tool serves in
+  the folder, and each missing language server with the command that installs
   it, for Bob to pass on to you.
 
 After an edit, Bob sees:
@@ -85,11 +87,11 @@ bob-lsp install        # install the missing ones
 bob-lsp install gopls  # or name them
 ```
 
-`bob-lsp install` uses the first installer it finds, in the order mise,
-npm, brew, rustup, go, cargo, uv, gem, and shows its output. With
-`--dry-run` it prints the commands instead.
+`bob-lsp install` uses the first installer on `PATH` that has a package
+for the server, in the order mise, npm, brew, rustup, go, cargo, uv, gem,
+and shows its output. With `--dry-run` it prints the commands instead.
 
-The plugin holds the paths to node and to bob-lsp, so run `bob-lsp enable`
+The plugin records the paths to node and to bob-lsp, so run `bob-lsp enable`
 again after moving or reinstalling either.
 
 ### From a clone
@@ -138,16 +140,14 @@ node dist/cli.js enable
 | `diagnostics.max` | The most problems one report lists | `20` |
 | `diagnostics.timeoutMs` | How long to wait for a server's diagnostics after an edit | `4000` |
 | `diagnostics.baselineTimeoutMs` | How long an edit may wait while bob-lsp records the file's diagnostics before it | `5000` |
-| `servers` | Servers by id: an entry with a built-in id changes only the fields it names, and a new id adds a server after the built-in ones | the catalog |
+| `servers` | Servers by id: an entry with a built-in id changes only the fields it names, and a new id adds a server after the built-in ones | the servers in [Languages](#languages) |
 
-When two servers serve the same file type, the first one answers `lsp`
-requests and both report diagnostics.
-
-A folder's `.bob/lsp-servers.json` applies on top of it, but may set only
-the `diagnostics` keys and `servers.<id>.enabled`. That file comes with the
-repository, so bob-lsp refuses one that names a command, an installer or
-`autoInstall`: opening Bob in a cloned repository must not run programs the
-repository chose.
+A folder's `.bob/lsp-servers.json` applies on top of
+`~/.bob/lsp-servers.json`, but may set only the `diagnostics` keys and
+`servers.<id>.enabled`, for servers bob-lsp already knows. That file comes
+with the repository, so bob-lsp refuses one that names a command, an
+installer or `autoInstall`: opening Bob in a cloned repository must not run
+programs the repository chose.
 
 ```json
 { "diagnostics": { "includeWarnings": true }, "servers": { "jdtls": { "enabled": false } } }
@@ -168,6 +168,9 @@ requests. bob-lsp adds these:
 | `publishesWhenClean` | `false` for a server that sends nothing for a file without errors | `true` |
 | `install` | The package for each installer: `mise`, `npm`, `brew`, `rustup`, `go`, `cargo`, `uv`, `gem` | none |
 | `hint` | Install steps to show when no installer applies | none |
+
+When two servers serve the same file type, the first one that is installed
+answers `lsp` requests, and both report diagnostics.
 
 ## How it works
 
@@ -192,16 +195,16 @@ line, so an error the edit only moved is not reported.
 
 ## Bob IDE
 
-Bob IDE loads plugins from the same `~/.bob/plugins` folder, but it already
-gets code intelligence from its editor, and Bob reports the errors each of
-its edits introduces from the editor's diagnostics. So in Bob IDE, bob-lsp
-offers no tool, starts no language server, and its hooks do nothing.
+In Bob IDE, bob-lsp offers no tool, starts no language server, and its
+hooks do nothing. Bob IDE loads plugins from the same `~/.bob/plugins`
+folder, but it gets code intelligence from its editor, and Bob reports the
+errors each of its edits introduces from the editor's diagnostics.
 
 bob-lsp knows it runs in Bob IDE from `VSCODE_CRASH_REPORTER_PROCESS_TYPE`,
 which VS Code sets to `extensionHost` in the process where Bob IDE runs and
 removes from the shells of its integrated terminal. A Bob Shell started in
 that terminal therefore still gets bob-lsp. The hooks read the variable
-directly. The MCP server gets it from `mcp.json`, through Bob's
+directly. The bridge gets it from `mcp.json`, through Bob's
 `${env:…}` expansion, and otherwise checks whether its parent is an
 Electron process.
 
@@ -244,7 +247,7 @@ The tag starts `.github/workflows/publish.yml`, which checks that the tag
 matches `package.json`, runs the checks and the build, and publishes to npm
 through trusted publishing, so the repository holds no npm token. npm's
 trusted publisher settings for the package must name this repository and
-that workflow file; a version already on npm is not published again.
+that workflow file. A version already on npm is not published again.
 
 ## License
 
