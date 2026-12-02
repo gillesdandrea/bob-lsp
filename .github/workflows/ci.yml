@@ -1,22 +1,36 @@
 name: CI
 
-# Type check, lint and format check, and the tests, on macOS and Linux, on
-# the oldest Node bob-lsp supports and the current one. The integration
-# tests run real language servers: pyright and vtsls are installed for them.
+# Type check, lint and format check, the tests, and a packed install, on the
+# oldest Node bob-lsp supports and the current one. The integration tests
+# run real language servers: pyright and vtsls are installed for them.
+#
+# Linux only on pull requests and pushes to main. macOS minutes cost about
+# ten times more on a private repository, and development happens on macOS:
+# start the macOS job by hand (Actions > CI > Run workflow) when needed.
 on:
-  push:
-    branches: ["**"]
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run on macOS
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.macos) && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
         node: ["22.18", "24"]
     runs-on: ${{ matrix.os }}
     steps:
