@@ -4,13 +4,17 @@ name: CI
 # oldest Node bob-lsp supports and the current one. The integration tests
 # run real language servers: pyright and vtsls are installed for them.
 #
-# Linux only on pull requests and pushes to main. macOS minutes cost about
-# ten times more on a private repository, and development happens on macOS:
-# start the macOS job by hand (Actions > CI > Run workflow) when needed.
+# Runs on every push, so a pull request shows the checks of its latest
+# commit; pull_request events here have fired before GitHub computed the
+# merge commit, and were skipped. Pull requests from forks, whose pushes
+# happen elsewhere, run on the pull_request event.
+#
+# Linux only by default; development happens on macOS: start the macOS job
+# by hand (Actions > CI > Run workflow) when needed.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: ["**"]
+  pull_request:
   workflow_dispatch:
     inputs:
       macos:
@@ -27,6 +31,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
