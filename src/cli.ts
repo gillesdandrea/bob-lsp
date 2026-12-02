@@ -8,9 +8,19 @@ import { relevantServers } from "./detect.ts";
 import { disable, enable, isEnabled, pluginDir } from "./enable.ts";
 import { HOOK_EVENTS, runHook } from "./hooks.ts";
 import { installAdvice, installServers, isInstalled } from "./install.ts";
+import type { InstallOutcome } from "./install.ts";
 import { realPath, which } from "./paths.ts";
 import { isNonEmpty } from "./util.ts";
 import { VERSION } from "./version.ts";
+
+/** How `bob-lsp install` reports each outcome. */
+const INSTALL_STATUS: Record<InstallOutcome["status"], string> = {
+  present: "already installed",
+  installed: "installed",
+  failed: "failed",
+  manual: "install it yourself",
+  planned: "would run",
+};
 
 const workspaceFlag = {
   workspace: {
@@ -105,7 +115,7 @@ const install = defineCommand({
       const { def, status, detail } = outcome;
       failed ||= status === "failed" || status === "manual";
       console.log(
-        `${def.id}: ${status}${isNonEmpty(detail) ? `: ${detail}` : ""}`
+        `${def.id}: ${INSTALL_STATUS[status]}${isNonEmpty(detail) ? `: ${detail}` : ""}`
       );
     }
     if (failed) {
@@ -158,8 +168,8 @@ const status = defineCommand({
       const extensions = Object.keys(def.extensionToLanguage).join(" ");
       console.log(
         isInstalled(def)
-          ? `  ✓ ${def.id} — ${def.label} (${extensions}): ${which(def.command)}`
-          : `  ✗ ${def.id} — ${def.label} (${extensions}): missing; ${installAdvice(def)}`
+          ? `  ✓ ${def.id}: ${def.label} (${extensions}): ${which(def.command)}`
+          : `  ✗ ${def.id}: ${def.label} (${extensions}): missing; ${installAdvice(def)}`
       );
     }
   },
@@ -194,7 +204,8 @@ const main = defineCommand({
   meta: {
     name: "bob-lsp",
     version: VERSION,
-    description: "Language-server code intelligence for IBM Bob Shell",
+    description:
+      "Language servers for IBM Bob Shell: definitions, references, types, symbols, and the errors each edit introduces",
   },
   subCommands: {
     enable: enableCommand,

@@ -1,7 +1,7 @@
 {
   "name": "bob-lsp",
   "version": "0.1.0",
-  "description": "Language-server code intelligence for IBM Bob Shell: go to definition, references, hover, symbols and edit diagnostics, through a Bob plugin",
+  "description": "Language servers for IBM Bob Shell: definitions, references, types, symbols, and the errors each edit introduces",
   "keywords": [
     "agent-hooks",
     "bob",

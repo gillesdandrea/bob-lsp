@@ -66,6 +66,24 @@ export const statusResultSchema = z.object({
 
 export type StatusResult = z.infer<typeof statusResultSchema>;
 
+/** The promise's value, or undefined once `ms` have passed; the work itself goes on. */
+async function withDeadline<T>(
+  promise: Promise<T>,
+  ms: number
+): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(undefined);
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function startControl(
   workspace: string,
   manager: LspManager,
@@ -73,28 +91,49 @@ export async function startControl(
   log: Log
 ): Promise<Server> {
   const baselines = new Map<string, Diagnostic[]>();
+  /** The baseline request in flight for each file; a newer one or a check replaces it. */
+  const pending = new Map<string, symbol>();
   const { timeoutMs, baselineTimeoutMs, includeWarnings, max } =
     config.diagnostics;
 
   const handle = async (request: ControlRequest): Promise<unknown> => {
     switch (request.op) {
       case "baseline": {
-        const { items, served } = await manager.diagnostics(
-          request.file,
+        const token = Symbol(request.file);
+        pending.set(request.file, token);
+        baselines.delete(request.file);
+        const result = await withDeadline(
+          manager.diagnostics(request.file, baselineTimeoutMs),
           baselineTimeoutMs
         );
-        if (served) {
-          baselines.set(request.file, items);
+        const current = pending.get(request.file) === token;
+        if (current) {
+          pending.delete(request.file);
         }
-        return { served };
+        // A baseline the server never reported on, or that came too late
+        // (the edit may have happened since), would make old errors look new.
+        if (result?.served === true && result.known && current) {
+          baselines.set(request.file, result.items);
+        }
+        return { served: result?.served ?? false };
       }
       case "check": {
+        pending.delete(request.file);
         const before = baselines.get(request.file);
         baselines.delete(request.file);
-        const { items, served } = await manager.diagnostics(
-          request.file,
+        const result = await withDeadline(
+          manager.diagnostics(request.file, timeoutMs),
           timeoutMs
         );
+        if (result === undefined) {
+          return {
+            served: false,
+            lines: [],
+            count: 0,
+            baseline: before !== undefined,
+          } satisfies CheckResult;
+        }
+        const { items, served } = result;
         const added = reportable(
           before === undefined ? items : newDiagnostics(before, items),
           includeWarnings

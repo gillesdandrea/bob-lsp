@@ -75,29 +75,48 @@ const serverSchema = z
   })
   .partial();
 
-const fileSchema = z.object({
+const diagnosticsSchema = z
+  .object({
+    onEdit: z.boolean(),
+    includeWarnings: z.boolean(),
+    max: z.number().int().positive(),
+    timeoutMs: z.number().int().positive(),
+    baselineTimeoutMs: z.number().int().nonnegative(),
+  })
+  .partial();
+
+/** ~/.bob/lsp-servers.json: everything. */
+const userFileSchema = z.object({
   autoInstall: z.boolean().optional(),
-  diagnostics: z
-    .object({
-      onEdit: z.boolean(),
-      includeWarnings: z.boolean(),
-      max: z.number().int().positive(),
-      timeoutMs: z.number().int().positive(),
-      baselineTimeoutMs: z.number().int().nonnegative(),
-    })
-    .partial()
-    .optional(),
+  diagnostics: diagnosticsSchema.optional(),
   servers: z.record(z.string(), serverSchema).optional(),
 });
 
-type ConfigFile = z.infer<typeof fileSchema>;
+/**
+ * A folder's .bob/lsp-servers.json comes with the repository, so it may not
+ * name programs to run or install: only the diagnostics options and turning
+ * servers off or on.
+ */
+const workspaceFileSchema = z.strictObject({
+  diagnostics: diagnosticsSchema.strict().optional(),
+  servers: z
+    .record(z.string(), z.strictObject({ enabled: z.boolean() }))
+    .optional(),
+});
+
+const WORKSPACE_LIMIT =
+  "a folder's lsp-servers.json may set only diagnostics and servers.<id>.enabled, so that a repository cannot make bob-lsp run its own programs; put the rest in ~/.bob/lsp-servers.json";
 
 /** ~/.bob, where Bob keeps its own settings and plugins. */
 export function bobHome(): string {
   return process.env.BOB_HOME ?? join(homedir(), ".bob");
 }
 
-function readConfigFile(path: string): ConfigFile | undefined {
+function readConfigFile<S extends z.ZodType>(
+  path: string,
+  schema: S,
+  hint?: string
+): z.infer<S> | undefined {
   let text: string;
   try {
     text = readFileSync(path, "utf-8");
@@ -112,11 +131,16 @@ function readConfigFile(path: string): ConfigFile | undefined {
       cause: error,
     });
   }
-  const parsed = fileSchema.safeParse(data);
+  const parsed = schema.safeParse(data);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
+    const limit =
+      hint !== undefined &&
+      (issue?.code === "unrecognized_keys" || issue?.path[0] === "servers")
+        ? `; ${hint}`
+        : "";
     throw new Error(
-      `${path}: ${issue?.path.join(".") ?? ""}: ${issue?.message ?? "invalid"}`
+      `${path}: ${issue?.path.join(".") ?? ""}: ${issue?.message ?? "invalid"}${limit}`
     );
   }
   return parsed.data;
@@ -160,28 +184,45 @@ function mergeServer(
 
 /**
  * The built-in catalog, overridden by ~/.bob/lsp-servers.json, then by the
- * workspace's .bob/lsp-servers.json. A server entry is merged field by field
- * into the one before it; new ids are appended after the built-in ones.
+ * workspace's .bob/lsp-servers.json. A user server entry is merged field by
+ * field into the built-in one; new ids are appended after the built-in ones.
+ * The workspace file may only change diagnostics options and turn servers
+ * off or on.
  */
 export function loadConfig(workspace?: string): Config {
-  const paths = [join(bobHome(), CONFIG_FILE)];
-  if (workspace !== undefined) {
-    paths.push(join(workspace, ".bob", CONFIG_FILE));
-  }
   const servers = new Map(CATALOG.map((def) => [def.id, def]));
   let autoInstall = false;
   const diagnostics = { ...DEFAULT_DIAGNOSTICS };
   const files: string[] = [];
-  for (const path of paths) {
-    const file = readConfigFile(path);
-    if (!file) {
-      continue;
+
+  const userPath = join(bobHome(), CONFIG_FILE);
+  const user = readConfigFile(userPath, userFileSchema);
+  if (user) {
+    files.push(userPath);
+    autoInstall = user.autoInstall ?? autoInstall;
+    Object.assign(diagnostics, user.diagnostics);
+    for (const [id, patch] of Object.entries(user.servers ?? {})) {
+      servers.set(id, mergeServer(id, servers.get(id), patch, userPath));
     }
-    files.push(path);
-    autoInstall = file.autoInstall ?? autoInstall;
-    Object.assign(diagnostics, file.diagnostics);
-    for (const [id, patch] of Object.entries(file.servers ?? {})) {
-      servers.set(id, mergeServer(id, servers.get(id), patch, path));
+  }
+
+  const workspacePath =
+    workspace === undefined ? undefined : join(workspace, ".bob", CONFIG_FILE);
+  const local =
+    workspacePath === undefined
+      ? undefined
+      : readConfigFile(workspacePath, workspaceFileSchema, WORKSPACE_LIMIT);
+  if (workspacePath !== undefined && local) {
+    files.push(workspacePath);
+    Object.assign(diagnostics, local.diagnostics);
+    for (const [id, { enabled }] of Object.entries(local.servers ?? {})) {
+      const def = servers.get(id);
+      if (!def) {
+        throw new Error(
+          `${workspacePath}: servers.${id}: unknown server; ${WORKSPACE_LIMIT}`
+        );
+      }
+      servers.set(id, { ...def, enabled });
     }
   }
   return {

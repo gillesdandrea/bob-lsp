@@ -8,6 +8,7 @@ import {
   statSync,
 } from "node:fs";
 import {
+  basename,
   delimiter,
   dirname,
   extname,
@@ -55,9 +56,7 @@ export function realPath(path: string): string {
     return realpathSync(path);
   } catch {
     const parent = dirname(path);
-    return parent === path
-      ? path
-      : join(realPath(parent), path.slice(parent.length + 1));
+    return parent === path ? path : join(realPath(parent), basename(path));
   }
 }
 
@@ -124,10 +123,14 @@ export function findRoot(
  * Where the bridges of all workspaces put their sockets. Not under TMPDIR:
  * Bob starts MCP servers with only HOME, LOGNAME, PATH, SHELL, TERM and USER,
  * while hooks get its whole environment, so the two would disagree. Short,
- * since a unix socket path is limited to ~104 bytes.
+ * since a unix socket path is limited to ~104 bytes. BOB_LSP_RUN_DIR moves
+ * it, for tests.
  */
 export function socketDir(): string {
-  return join("/tmp", `bob-lsp-${process.getuid?.() ?? "user"}`);
+  return (
+    process.env.BOB_LSP_RUN_DIR ??
+    join("/tmp", `bob-lsp-${process.getuid?.() ?? "user"}`)
+  );
 }
 
 /** Creates the socket directory, and refuses one that another user owns or can read. */

@@ -1,0 +1,51 @@
+name: CI
+
+# Type check, lint and format check, the tests, and a packed install, on the
+# oldest Node bob-lsp supports and the current one. The integration tests
+# run real language servers: pyright and vtsls are installed for them.
+#
+# Linux only on pull requests and pushes to main. macOS minutes cost about
+# ten times more on a private repository, and development happens on macOS:
+# start the macOS job by hand (Actions > CI > Run workflow) when needed.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run on macOS
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.macos) && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
+        node: ["22.18", "24"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Install the language servers the tests use
+        run: npm install --global pyright @vtsls/language-server
+      - run: npm run all:check
+      - run: npm run build
+      - name: Check the packed package runs
+        run: |
+          npm pack
+          npm install --global ./bob-lsp-*.tgz
+          bob-lsp --version
