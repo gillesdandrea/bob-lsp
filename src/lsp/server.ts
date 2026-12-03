@@ -46,6 +46,11 @@ interface OpenDocument {
   text: string;
   /** Whether the server has published diagnostics since the last didOpen or didChange. */
   answered: boolean;
+  /**
+   * The text replaced one the server had not published for, so a server
+   * without versions may still publish for that one first.
+   */
+  replacedUnanswered: boolean;
   /** Opened only to read its outline, and to be closed after. */
   transient: boolean;
 }
@@ -56,6 +61,8 @@ export interface SyncResult {
   changed: boolean;
   /** The server had not yet published for the text this sync replaced. */
   unanswered: boolean;
+  /** A publish for an older text may still come before the current one's. */
+  stalePending: boolean;
 }
 
 export interface DiagnosticsResult {
@@ -455,7 +462,12 @@ export class LspServer {
         this.documents.delete(path);
         this.published.delete(path);
       }
-      return { exists: false, changed: doc !== undefined, unanswered: false };
+      return {
+        exists: false,
+        changed: doc !== undefined,
+        unanswered: false,
+        stalePending: false,
+      };
     }
     if (!doc) {
       const languageId =
@@ -464,24 +476,38 @@ export class LspServer {
         version: 1,
         text,
         answered: false,
+        replacedUnanswered: false,
         transient,
       });
       void this.connection.sendNotification("textDocument/didOpen", {
         textDocument: { uri, languageId, version: 1, text },
       });
-      return { exists: true, changed: true, unanswered: false };
+      return {
+        exists: true,
+        changed: true,
+        unanswered: false,
+        stalePending: false,
+      };
     }
     if (!transient) {
       // Someone uses it now: it stays open.
       doc.transient = false;
     }
     if (doc.text === text) {
-      return { exists: true, changed: false, unanswered: !doc.answered };
+      // An earlier sync may have sent this text, opening the file with it or
+      // replacing an unanswered one: only the latter leaves a stale publish.
+      return {
+        exists: true,
+        changed: false,
+        unanswered: !doc.answered,
+        stalePending: !doc.answered && doc.replacedUnanswered,
+      };
     }
     const unanswered = !doc.answered;
     doc.version += 1;
     doc.text = text;
     doc.answered = false;
+    doc.replacedUnanswered = unanswered;
     void this.connection.sendNotification("textDocument/didChange", {
       textDocument: { uri, version: doc.version },
       contentChanges: [{ text }],
@@ -493,7 +519,12 @@ export class LspServer {
       textDocument: { uri },
       ...(includeText && { text }),
     });
-    return { exists: true, changed: true, unanswered };
+    return {
+      exists: true,
+      changed: true,
+      unanswered,
+      stalePending: unanswered,
+    };
   }
 
   private supportsPull(): boolean {
@@ -509,7 +540,7 @@ export class LspServer {
     timeoutMs: number
   ): Promise<DiagnosticsResult> {
     const before = this.seq;
-    const { exists, changed, unanswered } = await this.sync(path);
+    const { exists, changed, unanswered, stalePending } = await this.sync(path);
     if (!exists) {
       return { items: [], known: true };
     }
@@ -543,7 +574,7 @@ export class LspServer {
     const known = await this.waitForPublish(
       path,
       before,
-      unanswered,
+      stalePending,
       silentWhenClean ? Math.min(timeoutMs, SILENT_CLEAN_MS) : timeoutMs
     );
     return { items: this.published.get(path)?.items ?? [], known };
@@ -564,14 +595,14 @@ export class LspServer {
   /**
    * Resolves once the server has published for the current text of `path`
    * since `after` and gone quiet, or at the timeout. True when such a publish
-   * arrived. When the replaced text was still `unanswered` and the server
-   * sends no versions, its first publish may describe the replaced text, so
-   * it takes two.
+   * arrived. When a publish for an older text is still pending and the server
+   * sends no versions, its first publish may describe the older text, so it
+   * takes two.
    */
   private async waitForPublish(
     path: string,
     after: number,
-    unanswered: boolean,
+    stalePending: boolean,
     timeoutMs: number
   ): Promise<boolean> {
     return await new Promise<boolean>((resolve) => {
@@ -597,7 +628,7 @@ export class LspServer {
           return;
         }
         count += 1;
-        const needed = unanswered && !this.sendsVersions ? 2 : 1;
+        const needed = stalePending && !this.sendsVersions ? 2 : 1;
         if (count >= needed) {
           clearTimeout(quiet);
           quiet = setTimeout(finish, QUIET_MS);
