@@ -5,6 +5,13 @@ The notable changes in each release. bob-lsp follows
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-03
+
+Documentation only; the code is unchanged.
+
+- The README has a demo, badges and an Uninstall section, and links to the
+  new contributing guide, security policy and changelog.
+
 ## 0.1.0 - 2026-12-02
 
 The first release.

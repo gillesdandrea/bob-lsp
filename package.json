@@ -1,6 +1,6 @@
 {
   "name": "bob-lsp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Language servers for IBM Bob Shell: definitions, references, types, symbols, and the errors each edit introduces",
   "keywords": [
     "agent-hooks",
