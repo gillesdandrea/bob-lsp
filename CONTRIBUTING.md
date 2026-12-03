@@ -73,12 +73,21 @@ Maintainers release from `main`:
    ```
 
 The tag starts `.github/workflows/publish.yml`, which checks that the tag
-matches `package.json`, runs the checks and the build, and publishes to npm
-through trusted publishing, so the repository holds no npm token. npm's
-trusted publisher settings for the package must name this repository and
-that workflow file. A version already on npm is not published again.
+matches `package.json`, runs the checks and the build, and stages the
+version on npm through trusted publishing, so the repository holds no npm
+token. npm's trusted publisher settings for the package name this
+repository and that workflow file, and allow staging but not publishing. A
+version already on npm is not staged again.
 
-3. Create the GitHub release for the tag, with that version's changelog
+3. Approve the staged version, with 2FA, in the Staged Packages tab on
+   npmjs.com, or from your machine:
+
+   ```sh
+   npm stage list bob-lsp
+   npm stage approve <stage-id>
+   ```
+
+4. Create the GitHub release for the tag, with that version's changelog
    entries as its notes:
 
    ```sh

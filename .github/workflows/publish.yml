@@ -1,9 +1,12 @@
 name: Publish to npm
 
-# Publishes the package when a version tag is pushed, through npm trusted
+# Stages the package on npm when a version tag is pushed, through npm trusted
 # publishing: npm checks this workflow's OIDC token, so the repo holds no
 # npm token. The package's settings on npmjs.com name this repo and this
-# file as its trusted publisher.
+# file as its trusted publisher, allowed to stage but not to publish.
+#
+# A staged version is not public until a maintainer approves it, with 2FA,
+# in the Staged Packages tab on npmjs.com or with `npm stage approve <id>`.
 on:
   push:
     tags:
@@ -24,8 +27,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      # Trusted publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@^11.5.1
+      # Staged publishing needs npm 11.15.0 or later.
+      - run: npm install -g npm@^11.15.0
       - name: Check that the tag matches package.json
         run: |
           version=$(node -p 'require("./package.json").version')
@@ -33,16 +36,18 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
-      # prepublishOnly runs the checks and the build, which need the dev
-      # dependencies; the tests that need language servers skip without them.
+      # prepublishOnly, which npm stage publish also runs, runs the checks
+      # and the build, which need the dev dependencies; the tests that need
+      # language servers skip without them.
       - run: npm ci
       # A version published by hand, such as the first one, is not
       # published again.
-      - name: Publish unless this version is on npm
+      - name: Stage unless this version is on npm
         run: |
           version=$(node -p 'require("./package.json").version')
           if npm view "bob-lsp@$version" version >/dev/null 2>&1; then
             echo "bob-lsp $version is already on npm"
           else
-            npm publish
+            npm stage publish
+            echo "Staged bob-lsp $version: approve it on npmjs.com, Staged Packages tab"
           fi
