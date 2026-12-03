@@ -1,0 +1,23 @@
+name: Feature request
+description: A new language server, lsp operation, or behavior.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you or Bob cannot do today, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What bob-lsp should do. For a new language server, name it and how it installs.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered, such as a `servers` entry in `~/.bob/lsp-servers.json`.

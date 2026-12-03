@@ -1,26 +1,22 @@
 name: CI
 
 # Type check, lint and format check, the tests, and a packed install, on the
-# oldest Node bob-lsp supports and the current one. The integration tests
-# run real language servers: pyright and vtsls are installed for them.
+# oldest Node bob-lsp supports and the current one, on Linux. The integration
+# tests run real language servers: pyright and vtsls are installed for them.
+# macOS is tested locally only.
 #
 # Runs on every push, so a pull request shows the checks of its latest
 # commit; pull_request events here have fired before GitHub computed the
 # merge commit, and were skipped. Pull requests from forks, whose pushes
 # happen elsewhere, run on the pull_request event.
 #
-# Linux only by default; development happens on macOS: start the macOS job
-# by hand (Actions > CI > Run workflow) when needed.
+# The ruleset on main requires the check jobs by name, "check (22.18)" and
+# "check (24)": rename them there when the matrix changes.
 on:
   push:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
-    inputs:
-      macos:
-        description: Also run on macOS
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -35,12 +31,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.macos) && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
         node: ["22.18", "24"]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm

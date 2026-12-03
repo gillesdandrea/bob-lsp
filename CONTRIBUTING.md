@@ -1,0 +1,71 @@
+# Contributing
+
+Bug reports, fixes and support for more language servers are welcome. For
+a larger change, open an issue first so we can agree on the approach.
+
+By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) explains.
+
+## Develop
+
+You need macOS or Linux and Node.js 22.18 or later.
+
+```sh
+git clone https://github.com/gillesdandrea/bob-lsp
+cd bob-lsp
+npm install
+npm run all:check  # type check, ultracite (oxlint and oxfmt), tests
+npm run fix        # format and fix lint
+```
+
+The tests run pyright and vtsls when they are on `PATH`, and skip each
+language otherwise. Install both to run every test:
+
+```sh
+npm install --global pyright @vtsls/language-server
+```
+
+To try a change in Bob, build and enable the plugin from your clone, then
+restart Bob:
+
+```sh
+npm run build
+node dist/cli.js enable
+```
+
+## Pull requests
+
+- Keep a pull request to one change, and say in its description why it is
+  needed.
+- `npm run all:check` passes. CI runs it on Linux with Node 22.18 and 24;
+  run it on macOS yourself when you change something platform-specific.
+- Add or change tests for the behavior you change.
+- Update the README when behavior or configuration changes, and add a line
+  under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).
+
+## Release
+
+Maintainers release from `main`:
+
+1. Set the new version in `package.json` and `src/version.ts` (a test checks
+   they match), move the "Unreleased" entries in `CHANGELOG.md` under the
+   new version, and merge that to `main`.
+2. Tag that commit and push the tag:
+
+   ```sh
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+The tag starts `.github/workflows/publish.yml`, which checks that the tag
+matches `package.json`, runs the checks and the build, and publishes to npm
+through trusted publishing, so the repository holds no npm token. npm's
+trusted publisher settings for the package must name this repository and
+that workflow file. A version already on npm is not published again.
+
+3. Create the GitHub release for the tag, with that version's changelog
+   entries as its notes:
+
+   ```sh
+   gh release create v0.2.0 --verify-tag --title "bob-lsp 0.2.0" --notes "…"
+   ```

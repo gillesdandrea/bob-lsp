@@ -1,5 +1,9 @@
 # bob-lsp
 
+[![npm](https://img.shields.io/npm/v/bob-lsp)](https://www.npmjs.com/package/bob-lsp)
+[![CI](https://github.com/gillesdandrea/bob-lsp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gillesdandrea/bob-lsp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/npm/l/bob-lsp)](LICENSE)
+
 bob-lsp lets IBM Bob Shell ask language servers where a name is defined,
 where it is used, what type it has and what a file contains. After each
 file Bob edits, bob-lsp tells Bob which errors that edit introduced.
@@ -93,6 +97,17 @@ and shows its output. With `--dry-run` it prints the commands instead.
 
 The plugin records the paths to node and to bob-lsp, so run `bob-lsp enable`
 again after moving or reinstalling either.
+
+### Uninstall
+
+```sh
+bob-lsp disable              # or bob-lsp disable --workspace
+npm uninstall --global bob-lsp
+```
+
+`bob-lsp disable` removes the plugin folder that `enable` wrote. The
+language servers that `bob-lsp install` installed stay; remove them with
+the installer that installed them.
 
 ### From a clone
 
@@ -222,32 +237,12 @@ Electron process.
 - The `lsp` tool only reads. It does not rename or apply code actions, so
   every change goes through Bob's own edit tools and approvals.
 
-## Develop
+## Contribute
 
-```sh
-npm install
-npm run all:check  # type check, ultracite (oxlint and oxfmt), tests
-npm run fix        # format and fix lint
-```
-
-The tests run pyright and vtsls when they are on `PATH`, and skip each
-language otherwise.
-
-### Release
-
-Set the new version in `package.json` and `src/version.ts` (a test checks
-they match), merge it to `main`, then tag that commit:
-
-```sh
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-The tag starts `.github/workflows/publish.yml`, which checks that the tag
-matches `package.json`, runs the checks and the build, and publishes to npm
-through trusted publishing, so the repository holds no npm token. npm's
-trusted publisher settings for the package must name this repository and
-that workflow file. A version already on npm is not published again.
+Bug reports, fixes and new language servers are welcome: see
+[CONTRIBUTING.md](CONTRIBUTING.md) to build and test bob-lsp, and
+[CHANGELOG.md](CHANGELOG.md) for what changed in each release. Report a
+vulnerability privately, as [SECURITY.md](SECURITY.md) explains.
 
 ## License
 
