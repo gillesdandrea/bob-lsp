@@ -89,6 +89,19 @@ describe("edit reports against a slow server", () => {
     assert.match(post(), /fresh/u);
   });
 
+  it("waits for one publish when a late baseline opened the file with its edited text", async () => {
+    // The server starts after the baseline gave up, so the bridge opens the
+    // file once the edit is on disk: no replaced text, no late publish of it.
+    const { pre, edit, post } = await session({
+      FAKE_LSP_INIT_MS: "1000",
+      FAKE_LSP_DELAY_MS: "500",
+      FAKE_LSP_VERSIONS: "0",
+    });
+    pre();
+    edit();
+    assert.match(post(), /fresh/u);
+  });
+
   it("drops a baseline that finishes after its hook gave up", async () => {
     const { pre, edit, post } = await session({ FAKE_LSP_INIT_MS: "2500" });
     pre();
