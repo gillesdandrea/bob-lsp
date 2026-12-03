@@ -52,8 +52,8 @@ sequences that carry paths before committing it.
 
 - Keep a pull request to one change, and say in its description why it is
   needed.
-- `npm run all:check` passes. CI runs it on Linux with Node 22.18 and 24;
-  run it on macOS yourself when you change something platform-specific.
+- `npm run all:check` passes. CI runs it on Linux and macOS with Node
+  22.18 and 24.
 - Add or change tests for the behavior you change.
 - Update the README when behavior or configuration changes, and add a line
   under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).

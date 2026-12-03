@@ -1,17 +1,17 @@
 name: CI
 
 # Type check, lint and format check, the tests, and a packed install, on the
-# oldest Node bob-lsp supports and the current one, on Linux. The integration
-# tests run real language servers: pyright and vtsls are installed for them.
-# macOS is tested locally only.
+# oldest Node bob-lsp supports and the current one, on Linux and macOS. The
+# integration tests run real language servers: pyright and vtsls are
+# installed for them.
 #
 # Runs on every push, so a pull request shows the checks of its latest
 # commit; pull_request events here have fired before GitHub computed the
 # merge commit, and were skipped. Pull requests from forks, whose pushes
 # happen elsewhere, run on the pull_request event.
 #
-# The ruleset on main requires the check jobs by name, "check (22.18)" and
-# "check (24)": rename them there when the matrix changes.
+# The ruleset on main requires the four check jobs by name, such as
+# "check (ubuntu-latest, 22.18)": rename them there when the matrix changes.
 on:
   push:
     branches: ["**"]
@@ -31,8 +31,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         node: ["22.18", "24"]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
