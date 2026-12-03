@@ -5,6 +5,8 @@ The notable changes in each release. bob-lsp follows
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-03
+
 - Fixed: with a server that publishes diagnostics without versions, an edit
   could report nothing after waiting the full `diagnostics.timeoutMs`, when
   the server had started too late for the baseline taken before the edit.
