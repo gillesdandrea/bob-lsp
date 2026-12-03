@@ -33,6 +33,21 @@ npm run build
 node dist/cli.js enable
 ```
 
+### Demo
+
+`docs/demo.gif` in the README is rendered from the asciinema recording
+`docs/demo.cast` of a Bob Shell session, with
+[agg](https://github.com/asciinema/agg):
+
+```sh
+agg --idle-time-limit 2 --speed 1.25 --font-size 14 --fps-cap 15 \
+  --last-frame-duration 8 docs/demo.cast docs/demo.gif
+```
+
+To record a new one, run `asciinema rec --window-size 100x30 -c bob
+docs/demo.cast` in a small project, and strip any terminal-specific escape
+sequences that carry paths before committing it.
+
 ## Pull requests
 
 - Keep a pull request to one change, and say in its description why it is

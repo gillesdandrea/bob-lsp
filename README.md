@@ -16,6 +16,8 @@ Claude Code's LSP plugins.
 
 bob-lsp is unofficial and is not an IBM product.
 
+![Bob Shell finds where Greeter.hello is used through bob-lsp, then makes an edit and gets the type error it introduced](https://raw.githubusercontent.com/gillesdandrea/bob-lsp/main/docs/demo.gif)
+
 ## What Bob gets
 
 - An `lsp` tool, read-only and approved without asking, with the
